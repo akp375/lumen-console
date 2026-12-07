@@ -392,7 +392,7 @@ export function buildAdrData(input: { accounts: AdrAccount[]; deals: AdrDeal[]; 
     // Lead volume grows over the period (marketing ramping up): more of them are recent.
     const createdMs = workTime(r, windowStart + Math.floor(LEAD_MONTHS_DAYS * Math.pow(r.next(), 0.7)) * DAY_MS);
     const unassigned = r.chance(UNASSIGNED_SHARE);
-    let adr: string | null = unassigned ? null : r.chance(0.05) ? r.pick(adrIds) : territoryAdr(a);
+    const adr: string | null = unassigned ? null : r.chance(0.05) ? r.pick(adrIds) : territoryAdr(a);
     const style = adr ? ADR_STYLE[nameOf.get(adr)!] : null;
     const f = FUNNEL[source];
     const lead: Draft = {
@@ -634,6 +634,8 @@ export function buildAdrData(input: { accounts: AdrAccount[]; deals: AdrDeal[]; 
     l.disqualify_reason = disqualifyReason;
   }
 
+  // segment and touched are working fields: drop them before the rows are returned.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const cleanLeads: LeadRow[] = leads.map(({ segment: _s, touched: _t, ...row }) => row);
   return {
     teamTerritory,

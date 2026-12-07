@@ -41,7 +41,9 @@ if (!url || !key) throw new Error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY mu
 const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 
 type Row = Record<string, unknown>;
-async function readAll(table: string, columns: string, filter: (q: any) => any): Promise<Row[]> {
+/** A select() on any table, before .order() and .range(): what readAll's filter receives and returns. */
+type SelectQuery = ReturnType<ReturnType<typeof db.from>["select"]>;
+async function readAll(table: string, columns: string, filter: (q: SelectQuery) => SelectQuery): Promise<Row[]> {
   const out: Row[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await filter(db.from(table).select(columns)).order("id", { ascending: true }).range(from, from + 999);
