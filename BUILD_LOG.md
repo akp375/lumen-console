@@ -304,7 +304,7 @@ The live results table in section 1 shows the figures from before this fix. Over
 - **Budget overshoot from simultaneous calls (2c).** Two calls started at the same moment can both pass the $2 check, so the budget can be exceeded by a few cents. Fix: reserve the cost before the call, or check again just before sending.
 - **Questions-per-hour limit is per browser cookie (2d).** Clearing cookies resets it, and each server instance on Vercel keeps its own count. Fix: limit per signed-in user, stored in the database.
 - **Pause AI if cost logging fails.** If a call's cost can't be saved to `llm_calls`, the app only prints an error, so that cost is missing from the budget. Fix: pause AI features for the day when logging fails.
-- **sync_runs table and last-sync display.** Nothing records HubSpot sync runs, so the Integrations page's HubSpot card says "Synced manually; see BUILD_LOG.md". Plan: run `supabase/migrations/20261120000000_add_sync_runs.sql` (in the repo, not yet run; on 21 Nov the app couldn't see the table after a first attempt, so check it's the right project), have `npm run hubspot:sync` save one row per run, and show the last full sync's time and counts on the card.
+- ~~**sync_runs table and last-sync display.**~~ **Done (23 Nov):** sync runs are recorded through `supabase/migrations/20261129000000_sync_runs.sql` (see 23 Nov, "HubSpot sync runs recorded"). The parked `20261120000000_add_sync_runs.sql` was superseded and never run.
 
 ## 2026-11-20 (Friday)
 
@@ -736,9 +736,9 @@ Both snapshots are in `reconciliation/adr-numbers-before-lifecycle.json` and `re
 - **`npm run adr:check`:** all customer, health and renewal tables and all 30 page sections are unchanged, and all ADR checks pass.
 - **Tests:** 112 pass. New coverage: the new card and its exclusion from the total, owner vs territory attribution, and unassigned MQLs kept out of the team rate.
 
-### Pipeline agent (AI agent on ADR Insights)
+### ADR Alert Agent (Pipeline agent on ADR Insights)
 
-**What it is.** A real tool-use loop under the memo on ADR Insights, labelled "AI agent". Its goal: "Find this week's biggest pipeline leaks for the ADR team, investigate the causes, and propose specific fixes." Claude Sonnet decides which tools to call and in what order. It answers only from tool results, and proposes fixes that a person approves or rejects.
+**What it is.** A real tool-use loop under the memo on ADR Insights, labelled "AI agent" (renamed "ADR Alert Agent" on 7 Dec). Its goal: "Find this week's biggest pipeline leaks for the ADR team, investigate the causes, and propose specific fixes." Claude Sonnet decides which tools to call and in what order. It answers only from tool results, and proposes fixes that a person approves or rejects.
 
 **Tools.**
 - **Read-only:** thin wrappers on `lib/metrics.ts`.
@@ -769,7 +769,7 @@ Both snapshots are in `reconciliation/adr-numbers-before-lifecycle.json` and `re
 - **Turns:** 14.
 - **Daily budget:** the $2 cap in `callClaude()` still applies.
 - **When a limit is reached:** Claude gets one last turn with no tools to write its summary.
-- **Logging:** every turn goes through `callClaude()` as feature `pipeline_agent`, so it's logged to `llm_calls` and shows on the Claude card as "Pipeline agent".
+- **Logging:** every turn goes through `callClaude()` as feature `pipeline_agent`, so it's logged to `llm_calls` and shows on the Claude card as "Pipeline agent" (now "ADR Alert Agent").
 - **Grounding:** numbers in the summary and in each proposal's reason are checked against the tool results.
 
 **On the page.**
@@ -859,7 +859,7 @@ Both snapshots are in `reconciliation/adr-numbers-before-lifecycle.json` and `re
 - **What's included:** leads are part of `npm run hubspot:sync` and the Sync button. The button shows a "Lead contacts" line, and `sync_runs` counts them in contacts.
 - **`--one`:** also syncs one test lead, by default the first MQL past the SLA that an ADR owns (lead_0044). `--lead <id>` picks another.
 
-**Pipeline agent.**
+**ADR Alert Agent.**
 - **On approval:** a reassignment also sends ADR owner, MQL past SLA and Unassigned (recalculated from `lib/metrics.ts`) to those leads' contacts, matched on `lumen_lead_id`. The HubSpot result is saved on the action.
 - **If HubSpot fails:** the reassignment in Cockpit stands, the error is saved, and the card says the next sync will fix it.
 - **`npm run agent:reset`:** sends the reverted values to HubSpot too and records that result.
@@ -910,7 +910,7 @@ The agent tests now also cover HubSpot being updated on approve and on reset, a 
 - **`--one`:** also syncs the largest Qualifying deal (Juniper Health, opp_s01_001, $127,200) with its lead. `--deal <id>` picks another.
 - **Deals left out:** none any more, so `deals_left_out` is 0.
 
-**Pipeline agent.** `create_hubspot_task` about a Qualifying deal now goes on the deal and is also linked to the deal's company. The tool description and system prompt say so.
+**ADR Alert Agent.** `create_hubspot_task` about a Qualifying deal now goes on the deal and is also linked to the deal's company. The tool description and system prompt say so.
 
 **HubSpot pipeline totals before and after.** Read from all deals, as HubSpot's reports add them up:
 
@@ -977,7 +977,7 @@ No new features. I clicked through every page: Overview, ADR Insights, ADR Hygie
 **What changed.**
 - **One AI badge.** A small violet "AI · model · cost" pill (`AiBadge`) now marks every section Claude wrote:
   - the ADR memo
-  - the AI agent (its latest run, with the number of calls)
+  - the ADR Alert Agent (its latest run, with the number of calls)
   - flag reasons on Deal Risk and Renewals: the server actions now return the model and cost
   - "What Customers Are Saying": the tagging model and the total tagging spend
   - each Workspace chat answer
@@ -1020,7 +1020,7 @@ No new features. I clicked through every page: Overview, ADR Insights, ADR Hygie
 
 ### AI panels: one layout
 
-The ADR memo, the Pipeline agent and the renewal-risk notes now share one set of components (`src/components/AiPanel.tsx`).
+The ADR memo, the ADR Alert Agent and the renewal-risk notes now share one set of components (`src/components/AiPanel.tsx`).
 
 **Shared pieces.**
 - **Header:** the title, a small (i) info tip holding the explanation, the AI badge and the action button, all on one row.
@@ -1049,3 +1049,21 @@ So Claude now writes days: the regenerated memo says "4.7 days" (64/64 grounded)
 - **Tests:** 150 pass. New coverage: durations, summary splitting and the bold leads.
 - **Typecheck and lint:** clean.
 - **Browser:** all three panels were checked at 1366px with no console errors.
+
+## 2026-12-07 (Monday)
+
+### Agent name, stale to-do and lint
+
+- **"ADR Alert Agent".** The agent on ADR Insights was renamed from "AI agent" (the owner's change to the panel title). The new name is now used everywhere users see it:
+  - the panel title and its missing-migration message
+  - the README
+  - the Claude card's spend-by-feature row on Integrations (was "Pipeline agent")
+  - the note on HubSpot tasks it creates ("Proposed by Cockpit's ADR Alert Agent…"); tasks created before today keep the old wording
+  - earlier BUILD_LOG mentions, with the old label noted where the entry records it
+
+  Code names (`pipeline_agent`, `PipelineAgentPanel`, `/api/pipeline-agent`), code comments, test names and Claude's system prompt are unchanged, so no logged data or agent behavior moves.
+- **To-do list:** the sync_runs item is marked done. It was finished on 23 Nov with `20261129000000_sync_runs.sql`, but the to-do was never updated.
+- **Lint:** the 3 errors and 2 warnings in `scripts/adr-lib.ts` and `scripts/signals-tag.ts` are fixed without changing behavior:
+  - a `let` that is never reassigned is now `const`
+  - the `any` types in `readAll`'s filter are replaced with the Supabase select type
+  - the two deliberately dropped fields (`segment`, `touched`) are marked as intentional for the linter
