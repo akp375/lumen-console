@@ -116,7 +116,7 @@ async function execute(db: ActionDb, a: AgentActionView, deciderName: string, de
     // No duplicates: an open task with the same title on the same record is linked instead.
     const existing = await db.findOpenHubSpotTask({ object: d.object, recordId: d.record_id, accountId: d.account_id, title: d.title });
     if (existing) return { hubspot_task_id: existing.taskId, hubspot_record_id: existing.hubspotRecordId, hubspot_company_id: existing.hubspotCompanyId, object: d.object, existing_task: true };
-    const body = `Proposed by Cockpit's Pipeline agent and approved by ${deciderName} on ${decidedOn}. The numbers behind it are on ADR Insights in Cockpit.`;
+    const body = `Proposed by Cockpit's ADR Alert Agent and approved by ${deciderName} on ${decidedOn}. The numbers behind it are on ADR Insights in Cockpit.`;
     const t = await db.createHubSpotTask({ object: d.object, recordId: d.record_id, accountId: d.account_id, title: d.title, body, dueDate: d.due_date });
     return { hubspot_task_id: t.taskId, hubspot_record_id: t.hubspotRecordId, hubspot_company_id: t.hubspotCompanyId, object: d.object };
   }

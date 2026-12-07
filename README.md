@@ -23,7 +23,7 @@ Cockpit joins those sources, turns them into a short list of signals, and pushes
   - speed to lead per ADR
   - which sequences book meetings
   - a memo for the ADR manager, written by Claude
-- **AI agent:** investigates this week's pipeline leaks with read-only tools. It then proposes fixes: reassign leads, pause a sequence, or create a HubSpot task. Nothing happens until a person approves.
+- **ADR Alert Agent:** investigates this week's pipeline leaks with read-only tools. It then proposes fixes: reassign leads, pause a sequence, or create a HubSpot task. Nothing happens until a person approves.
 - **Deal Risk:** open deals this quarter and next, with rule-based flags and Claude's next steps.
 
 **For the CS team (Customer Success)**

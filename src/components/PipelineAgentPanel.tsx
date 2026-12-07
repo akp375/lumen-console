@@ -1,6 +1,6 @@
 "use client";
 
-// The Pipeline agent on ADR Insights ("AI agent"). Display only: the agent runs on the server
+// The Pipeline agent on ADR Insights ("ADR Alert Agent"). Display only: the agent runs on the server
 // (POST /api/pipeline-agent) and streams each tool call; proposals are approved or rejected through a
 // server action (local only). The grounding check runs on the server.
 import { useState, useSyncExternalStore, type ReactNode } from "react";
@@ -54,7 +54,7 @@ export function PipelineAgentPanel({ initial, acceptance, deciders, canDecide, u
   const [run, setRun] = useState<AgentRunView | null>(initial);
   const [live, setLive] = useState<{ calls: ToolCallRecord[]; actions: AgentActionView[] } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(missingMigration ? "The AI agent needs supabase/migrations/20261130000000_pipeline_agent.sql to be run in Supabase." : null);
+  const [error, setError] = useState<string | null>(missingMigration ? "The ADR Alert Agent needs supabase/migrations/20261130000000_pipeline_agent.sql to be run in Supabase." : null);
   const [stats, setStats] = useState(acceptance);
   const saved = useSyncExternalStore(subscribeDecider, () => window.localStorage.getItem(DECIDER_KEY), () => null);
   const decider = saved && deciders.some((d) => d.id === saved) ? saved : DEFAULT_DECIDER_ID;
@@ -128,7 +128,7 @@ export function PipelineAgentPanel({ initial, acceptance, deciders, canDecide, u
   const done = run && !busy ? run : null;
   return (
     <AiPanel
-      title="AI agent"
+      title="ADR Alert Agent"
       info={info}
       badge={done && <AiBadge model={done.model} costUsd={done.costUsd} />}
       action={<FlagButton onClick={start} busy={busy} busyLabel="Agent is working…" label="Run agent" />}
