@@ -176,7 +176,7 @@ export function RenewalRiskPanel({
   upcoming: UpcomingRenewalsQuarter[];
   renewalDeals: RenewalDealsResult;
   adoptionDropPct: number;
-  /** The Renewal Agent panel, shown under the AI section (rendered on the server page). */
+  /** The Renewal Agent panel, shown at the top of the page (rendered on the server page). */
   agent?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
@@ -230,6 +230,7 @@ export function RenewalRiskPanel({
         }
       />
       <div className="space-y-6">
+        {agent}
         <DownsellSummary result={renewalDeals} />
         {error && <ErrorNote message={error} />}
         {busy && <SectionSkeleton columns={8} rows={8} />}
@@ -306,7 +307,6 @@ export function RenewalRiskPanel({
             </AiPanel>
           </>
         )}
-        {!busy && agent}
       </div>
     </>
   );
