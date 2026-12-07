@@ -1,10 +1,15 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { connection } from "next/server";
+import { headers } from "next/headers";
 import { ADOPTION_DROP_BELOW, getRenewalDeals, getUpcomingRenewals, RENEWAL_RISK_RULES } from "@/lib/metrics";
 import { PAGES, tabTitle } from "@/lib/pages";
 import { segmentLabel } from "@/lib/format";
 import { RenewalRiskPanel } from "@/components/RenewalRiskPanel";
+import { PipelineAgentPanel } from "@/components/PipelineAgentPanel";
+import { getAcceptance, getDeciders, getLatestAgentRun } from "@/lib/agent-db";
+import { isLocalDev, LOCAL_ONLY_NOTE } from "@/lib/local-only";
+import { RENEWAL_AGENT_GOAL, RENEWAL_AGENT_LIMITS } from "@/lib/renewal-agent-shared";
 import { PageHeader } from "@/components/PageHeader";
 import { SectionSkeleton } from "@/components/Skeleton";
 
@@ -35,7 +40,9 @@ export default function RenewalsPage() {
 // Reads live data on each request (server-side only).
 async function RenewalsContent() {
   await connection();
-  const [upcoming, renewalDeals] = await Promise.all([getUpcomingRenewals(), getRenewalDeals()]);
+  const [upcoming, renewalDeals, agent, deciders] = await Promise.all([getUpcomingRenewals(), getRenewalDeals(), getLatestAgentRun("renewal"), getDeciders()]);
+  const acceptance = agent.missingMigration ? { approved: 0, rejected: 0, waiting: 0, rate: null } : await getAcceptance("renewal");
+  const canDecide = isLocalDev((await headers()).get("host"));
   return (
     <RenewalRiskPanel
       windows={WINDOWS}
@@ -43,6 +50,21 @@ async function RenewalsContent() {
       upcoming={upcoming}
       renewalDeals={renewalDeals}
       adoptionDropPct={Math.abs(ADOPTION_DROP_BELOW * 100)}
+      agent={
+        <PipelineAgentPanel
+          title="Renewal Agent"
+          endpoint="/api/renewal-agent"
+          migration="supabase/migrations/20261207000000_renewal_agent.sql"
+          info={`Claude Sonnet investigates this quarter's at-risk renewals with read-only tools (up to ${RENEWAL_AGENT_LIMITS.maxToolCalls} calls), then proposes up to ${RENEWAL_AGENT_LIMITS.maxProposals} save actions. Nothing changes until someone approves a proposal.`}
+          initial={agent.run}
+          acceptance={acceptance}
+          deciders={deciders}
+          canDecide={canDecide}
+          unavailableNote={LOCAL_ONLY_NOTE}
+          missingMigration={agent.missingMigration}
+          goal={RENEWAL_AGENT_GOAL}
+        />
+      }
     />
   );
 }

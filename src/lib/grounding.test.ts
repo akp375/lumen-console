@@ -41,3 +41,10 @@ test("Grounding: counts every number checked, per field", () => {
   assert.equal(r.checked, 2);
   assert.deepEqual(r.ungrounded, [{ field: "headline", text: "70%" }]);
 });
+
+test("Grounding: an ISO date in the data grounds the same date written out, and the other way round", () => {
+  const r = checkGrounding({ a: "Renews 27 Apr 2027.", b: "Closes 2026-12-31." }, { renewal_date: "2027-04-27", close: "31 Dec 2026" });
+  assert.deepEqual(r.ungrounded, []);
+  const bad = checkGrounding({ a: "Renews 28 Apr 2027." }, { renewal_date: "2027-04-27" });
+  assert.deepEqual(bad.ungrounded.map((x) => x.text), ["28 Apr 2027"]);
+});

@@ -16,10 +16,14 @@ const DATE_RE = new RegExp(`\\b\\d{1,2} (?:${MONTHS})\\b(?: \\d{4})?|\\b(?:${MON
 /** $34,800 / 64.3% / 0.1 / 1,205 / 24 (a leading minus or plus is ignored) */
 const NUMBER_RE = /\$?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|\$?\d+(?:\.\d+)?%?/g;
 
-/** "13 November 2026" and "13 Nov 2026" compare equal; "Nov 13, 2026" too. */
+/** "13 November 2026" and "13 Nov 2026" compare equal; "Nov 13, 2026" and "2026-11-13" too. */
 const normDate = (s: string) => {
   const t = s.toLowerCase().replace(/,/g, "").replace(/\s+/g, " ").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+  // "2026-11-13" is the same date as "13 Nov 2026".
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
+    const [y, m, d] = t.split("-").map(Number);
+    return `${d} ${["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"][m - 1]} ${y}`;
+  }
   const parts = t.split(" ");
   const month = parts.find((p) => /^[a-z]/.test(p))!.slice(0, 3);
   const nums = parts.filter((p) => /^\d/.test(p));

@@ -9,10 +9,13 @@
 //   changed (each lead's previous ADR, the HubSpot task id) is saved with the action, or the error.
 //   Before creating a task it looks for an open task with the same title on the same record; if there is
 //   one, nothing is created and the action is done with that task's id (existing_task: true).
-// - Revert (npm run agent:reset) undoes approved reassignments and pauses only. HubSpot tasks stay.
+//   create_renewal_deal (Renewal agent) creates a deal in HubSpot's Renewals & expansion pipeline on the
+//   company, unless an open renewal deal is already there (then it is reused: existing_deal: true).
+// - Revert (npm run agent:reset) undoes approved reassignments and pauses. Renewal agent actions (its
+//   tasks and renewal deals) are marked reverted, but the HubSpot records stay. Pipeline agent tasks stay "done".
 //
 // The database and HubSpot are passed in (ActionDb), so all of this can be tested with fakes.
-import type { AgentActionView, PauseDetails, ReassignDetails, TaskDetails } from "./pipeline-agent-shared.ts";
+import type { AgentActionView, PauseDetails, ReassignDetails, RenewalDealDetails, TaskDetails } from "./pipeline-agent-shared.ts";
 
 export type ActionDb = {
   getAction(id: string): Promise<AgentActionView | null>;
@@ -35,6 +38,10 @@ export type ActionDb = {
   findOpenHubSpotTask(t: { object: "company" | "deal"; recordId: string; accountId: string; title: string }): Promise<{ taskId: string; hubspotRecordId: string; hubspotCompanyId: string } | null>;
   /** A deal task is also linked to the deal's company. */
   createHubSpotTask(t: { object: "company" | "deal"; recordId: string; accountId: string; title: string; body: string; dueDate: string }): Promise<{ taskId: string; hubspotRecordId: string; hubspotCompanyId: string }>;
+  /** An open deal in HubSpot's Renewals & expansion pipeline on this account's company, or null. */
+  findOpenRenewalDeal(t: { accountId: string }): Promise<{ dealId: string; hubspotCompanyId: string } | null>;
+  /** Creates a deal in the Renewals & expansion pipeline (first stage), linked to the account's company. */
+  createHubSpotRenewalDeal(t: { accountId: string; name: string; amount: number; closeDate: string; csm: string | null }): Promise<{ dealId: string; hubspotCompanyId: string }>;
   /** Sends ADR owner and the two hygiene flags (from lib/metrics.ts) to these leads' HubSpot contacts. */
   updateLeadContacts(leadIds: string[]): Promise<{ updated: number; notInHubSpot: string[] }>;
   /** Approved actions that executed, newest first (for revert). */
@@ -116,22 +123,52 @@ async function execute(db: ActionDb, a: AgentActionView, deciderName: string, de
     // No duplicates: an open task with the same title on the same record is linked instead.
     const existing = await db.findOpenHubSpotTask({ object: d.object, recordId: d.record_id, accountId: d.account_id, title: d.title });
     if (existing) return { hubspot_task_id: existing.taskId, hubspot_record_id: existing.hubspotRecordId, hubspot_company_id: existing.hubspotCompanyId, object: d.object, existing_task: true };
-    const body = `Proposed by Cockpit's ADR Alert Agent and approved by ${deciderName} on ${decidedOn}. The numbers behind it are on ADR Insights in Cockpit.`;
+    const body = d.agent === "renewal" ? renewalTaskBody(d, deciderName, decidedOn) : `Proposed by Cockpit's ADR Alert Agent and approved by ${deciderName} on ${decidedOn}. The numbers behind it are on ADR Insights in Cockpit.`;
     const t = await db.createHubSpotTask({ object: d.object, recordId: d.record_id, accountId: d.account_id, title: d.title, body, dueDate: d.due_date });
     return { hubspot_task_id: t.taskId, hubspot_record_id: t.hubspotRecordId, hubspot_company_id: t.hubspotCompanyId, object: d.object };
+  }
+  if (a.type === "create_renewal_deal") {
+    const d = a.details as RenewalDealDetails;
+    // No duplicates: an open renewal deal already on the company is reused.
+    const existing = await db.findOpenRenewalDeal({ accountId: d.account_id });
+    if (existing) return { hubspot_deal_id: existing.dealId, hubspot_company_id: existing.hubspotCompanyId, existing_deal: true };
+    const deal = await db.createHubSpotRenewalDeal({ accountId: d.account_id, name: d.deal_name, amount: d.amount, closeDate: d.close_date, csm: d.csm });
+    return { hubspot_deal_id: deal.dealId, hubspot_company_id: deal.hubspotCompanyId };
   }
   throw new Error(`Unknown action type "${String(a.type)}".`);
 }
 
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** A Renewal agent task's notes: who it's for, the drafted customer email, and where it came from. */
+export function renewalTaskBody(d: TaskDetails, deciderName: string, decidedOn: string): string {
+  const email = escapeHtml(d.email_draft ?? "").replace(/\n/g, "<br>");
+  return [
+    `<p><strong>Save plan for ${escapeHtml(d.csm ?? "the CSM")}</strong></p>`,
+    `<p><strong>Draft email to the customer</strong> (edit before sending):</p>`,
+    `<p>${email}</p>`,
+    `<p>Proposed by Cockpit's Renewal Agent and approved by ${escapeHtml(deciderName)} on ${escapeHtml(decidedOn)}. The numbers behind it are on Renewals in Cockpit.</p>`,
+  ].join("");
+}
+
+/** Renewal agent actions: reset marks them reverted and leaves the HubSpot task or deal in place. */
+const isRenewalAction = (a: AgentActionView) => a.type === "create_renewal_deal" || (a.type === "create_hubspot_task" && (a.details as TaskDetails).agent === "renewal");
+
 export type RevertLine = { id: string; type: string; status: "reverted" | "skipped" | "kept"; note: string };
 
 /**
- * Undoes approved reassignments and pauses, newest first, and marks them reverted. HubSpot tasks
- * are kept (and stay "done"). A lead that has changed hands since is left alone and reported.
+ * Undoes approved reassignments and pauses, newest first, and marks them reverted. Renewal agent
+ * actions are marked reverted but their HubSpot task or deal stays. Pipeline agent HubSpot tasks are
+ * kept (and stay "done"). A lead that has changed hands since is left alone and reported.
  */
 export async function revertApprovedActions(db: ActionDb): Promise<RevertLine[]> {
   const out: RevertLine[] = [];
   for (const a of await db.doneActions()) {
+    if (isRenewalAction(a)) {
+      await db.setOutcome(a.id, { outcome: "reverted", result: { ...(a.result ?? {}) }, revertedAt: nowIso() });
+      out.push({ id: a.id, type: a.type, status: "reverted", note: `Marked reverted; HubSpot ${a.type === "create_renewal_deal" ? "deal" : "task"} left in place` });
+      continue;
+    }
     if (a.type === "create_hubspot_task") {
       out.push({ id: a.id, type: a.type, status: "kept", note: "HubSpot task left in place" });
       continue;

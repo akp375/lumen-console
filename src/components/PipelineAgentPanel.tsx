@@ -1,8 +1,9 @@
 "use client";
 
-// The Pipeline agent on ADR Insights ("ADR Alert Agent"). Display only: the agent runs on the server
-// (POST /api/pipeline-agent) and streams each tool call; proposals are approved or rejected through a
-// server action (local only). The grounding check runs on the server.
+// An agent panel: the Pipeline agent on ADR Insights ("ADR Alert Agent") and the Renewal agent on
+// Renewals ("Renewal Agent"). Display only: the agent runs on the server (POST to `endpoint`) and
+// streams each tool call; proposals are approved or rejected through a server action (local only).
+// The grounding check runs on the server.
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { decideAgentAction } from "@/app/pipeline/adr-insights/actions";
 import {
@@ -17,10 +18,11 @@ import {
   type AgentRunView,
   type PauseDetails,
   type ReassignDetails,
+  type RenewalDealDetails,
   type TaskDetails,
   type ToolCallRecord,
 } from "@/lib/pipeline-agent-shared";
-import { aiUsd, dayMonth, dayMonthTimeUtc, modelLabel, pct, shortDate } from "@/lib/format";
+import { aiUsd, usd, dayMonth, dayMonthTimeUtc, modelLabel, pct, shortDate } from "@/lib/format";
 import { firstPhrase, plain, splitSummary } from "@/lib/summary-text";
 import { AiBadge } from "./AiBadge";
 import { AI_TYPE, AiCallout, AiCard, AiField, AiFields, AiMeta, AiPanel, GroundedChip } from "./AiPanel";
@@ -48,13 +50,30 @@ type Props = {
   unavailableNote: string;
   missingMigration: boolean;
   goal: string;
+  /** Defaults are the Pipeline agent's. */
+  title?: string;
+  endpoint?: string;
+  migration?: string;
+  info?: string;
 };
 
-export function PipelineAgentPanel({ initial, acceptance, deciders, canDecide, unavailableNote, missingMigration, goal }: Props) {
+export function PipelineAgentPanel({
+  initial,
+  acceptance,
+  deciders,
+  canDecide,
+  unavailableNote,
+  missingMigration,
+  goal,
+  title = "ADR Alert Agent",
+  endpoint = "/api/pipeline-agent",
+  migration = "supabase/migrations/20261130000000_pipeline_agent.sql",
+  info: infoText,
+}: Props) {
   const [run, setRun] = useState<AgentRunView | null>(initial);
   const [live, setLive] = useState<{ calls: ToolCallRecord[]; actions: AgentActionView[] } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(missingMigration ? "The ADR Alert Agent needs supabase/migrations/20261130000000_pipeline_agent.sql to be run in Supabase." : null);
+  const [error, setError] = useState<string | null>(missingMigration ? `The ${title} needs ${migration} to be run in Supabase.` : null);
   const [stats, setStats] = useState(acceptance);
   const saved = useSyncExternalStore(subscribeDecider, () => window.localStorage.getItem(DECIDER_KEY), () => null);
   const decider = saved && deciders.some((d) => d.id === saved) ? saved : DEFAULT_DECIDER_ID;
@@ -69,7 +88,7 @@ export function PipelineAgentPanel({ initial, acceptance, deciders, canDecide, u
     setError(null);
     setLive({ calls: [], actions: [] });
     try {
-      const res = await fetch("/api/pipeline-agent", { method: "POST", headers: { "x-cockpit-agent": "1" } });
+      const res = await fetch(endpoint, { method: "POST", headers: { "x-cockpit-agent": "1" } });
       if (!res.ok || !res.body) {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         setError(body?.error ?? `The agent couldn't start (${res.status}).`);
@@ -124,11 +143,11 @@ export function PipelineAgentPanel({ initial, acceptance, deciders, canDecide, u
   const flags = run?.grounding?.ungrounded ?? [];
   const flagsFor = (field: string) => flags.filter((f) => f.field === field).map((f) => f.text);
 
-  const info = `Claude Sonnet investigates with read-only tools (up to ${PIPELINE_AGENT_LIMITS.maxToolCalls} calls), then proposes up to ${PIPELINE_AGENT_LIMITS.maxProposals} fixes. Nothing changes until someone approves a proposal.`;
+  const info = infoText ?? `Claude Sonnet investigates with read-only tools (up to ${PIPELINE_AGENT_LIMITS.maxToolCalls} calls), then proposes up to ${PIPELINE_AGENT_LIMITS.maxProposals} fixes. Nothing changes until someone approves a proposal.`;
   const done = run && !busy ? run : null;
   return (
     <AiPanel
-      title="ADR Alert Agent"
+      title={title}
       info={info}
       badge={done && <AiBadge model={done.model} costUsd={done.costUsd} />}
       action={<FlagButton onClick={start} busy={busy} busyLabel="Agent is working…" label="Run agent" />}
@@ -331,7 +350,7 @@ function ActionCard({
             {a.decidedAt ? ` · ${dayMonthTimeUtc(a.decidedAt)}` : ""}
             {a.outcome === "failed" && <span className="block text-red-700 dark:text-red-300">Didn&apos;t execute: {String(a.result?.error ?? "unknown error")}</span>}
             {a.outcome === "done" && <span className="block text-zinc-600 dark:text-zinc-400">{doneNote(a)}</span>}
-            {a.outcome === "reverted" && <span className="block text-zinc-600 dark:text-zinc-400">Reverted by npm run agent:reset.</span>}
+            {a.outcome === "reverted" && <span className="block text-zinc-600 dark:text-zinc-400">{revertedNote(a)}</span>}
           </AiField>
         )}
       </AiFields>
@@ -381,7 +400,26 @@ function StatusBadge({ action: a }: { action: AgentActionView }) {
   return <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}>{label}</span>;
 }
 
+/** Renewal agent actions: agent:reset marks them reverted but leaves the HubSpot record. */
+const isRenewalAction = (a: AgentActionView) => a.type === "create_renewal_deal" || (a.type === "create_hubspot_task" && (a.details as TaskDetails).agent === "renewal");
+const hubspotRecord = (a: AgentActionView) => (a.type === "create_renewal_deal" ? "deal" : "task");
+
+function revertedNote(a: AgentActionView): string {
+  return isRenewalAction(a) ? `Marked reverted by npm run agent:reset. The HubSpot ${hubspotRecord(a)} stays in HubSpot.` : "Reverted by npm run agent:reset.";
+}
+
 function doneNote(a: AgentActionView): string {
+  const resetNote = isRenewalAction(a) ? ` npm run agent:reset marks it reverted but leaves the ${hubspotRecord(a)} in HubSpot.` : "";
+  if (a.type === "create_renewal_deal") {
+    return a.result?.existing_deal
+      ? `An open renewal deal was already in HubSpot (id ${String(a.result?.hubspot_deal_id ?? "?")}); nothing new created.${resetNote}`
+      : `HubSpot renewal deal created (id ${String(a.result?.hubspot_deal_id ?? "?")}).${resetNote}`;
+  }
+  if (a.type === "create_hubspot_task" && isRenewalAction(a)) {
+    return a.result?.existing_task
+      ? `An open task with this title was already in HubSpot (id ${String(a.result?.hubspot_task_id ?? "?")}); nothing new created.${resetNote}`
+      : `HubSpot task created (id ${String(a.result?.hubspot_task_id ?? "?")}) with the draft email in its notes.${resetNote}`;
+  }
   if (a.type === "reassign_leads") {
     const d = a.details as ReassignDetails;
     const hs = a.result?.hubspot as { updated?: number; not_in_hubspot?: string[]; error?: string } | undefined;
@@ -425,13 +463,34 @@ function ActionDetailsView({ action: a }: { action: AgentActionView }): ReactNod
       </span>
     );
   }
+  if (a.type === "create_renewal_deal") {
+    const d = a.details as RenewalDealDetails;
+    return (
+      <>
+        <span className="block">{d.deal_name}</span>
+        <span className={`block font-normal ${AI_TYPE.label}`}>
+          {d.pipeline} pipeline · {d.stage} · {usd(d.amount)} (contract ARR) · close {shortDate(d.close_date)}
+          {d.csm ? ` · CSM ${d.csm}` : ""}
+        </span>
+        {a.status === "proposed" && <span className={`block font-normal ${AI_TYPE.label}`}>npm run agent:reset marks it reverted but leaves the deal in HubSpot.</span>}
+      </>
+    );
+  }
   const d = a.details as TaskDetails;
   return (
     <>
       <span className="block">{d.title}</span>
       <span className={`block font-normal ${AI_TYPE.label}`}>
         On the HubSpot {d.object}: {d.record} · due {shortDate(d.due_date)}
+        {d.agent === "renewal" && d.csm ? ` · for ${d.csm}` : ""}
       </span>
+      {d.email_draft && (
+        <details className={`mt-1 font-normal ${AI_TYPE.label}`}>
+          <summary className="cursor-pointer">Draft email in the task notes</summary>
+          <p className="mt-1 whitespace-pre-line text-zinc-700 dark:text-zinc-300">{d.email_draft}</p>
+        </details>
+      )}
+      {d.agent === "renewal" && a.status === "proposed" && <span className={`block font-normal ${AI_TYPE.label}`}>npm run agent:reset marks it reverted but leaves the task in HubSpot.</span>}
     </>
   );
 }

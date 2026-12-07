@@ -342,6 +342,11 @@ function fakeActionDb(actions: AgentActionView[], inputs = makeInputs(), opts: {
       writes.push(`hubspot:${t.object}:${t.recordId}:${t.accountId}`);
       return { taskId: "hs_task_1", hubspotRecordId: t.object === "deal" ? "hs_deal_1" : "hs_co_1", hubspotCompanyId: "hs_co_1" };
     },
+    findOpenRenewalDeal: async () => null,
+    createHubSpotRenewalDeal: async (t) => {
+      writes.push(`hubspot-deal:${t.accountId}`);
+      return { dealId: "hs_deal_new", hubspotCompanyId: "hs_co_1" };
+    },
     updateLeadContacts: async (ids) => {
       if (opts.hubspotDown) throw new Error("Couldn't reach HubSpot");
       hubspotLeadUpdates.push([...ids]);

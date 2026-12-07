@@ -93,6 +93,7 @@ export const FEATURE_LABELS: Record<string, string> = {
   deal_risk: "Flag reasons: Deal Risk",
   workspace: "Workspace chat",
   pipeline_agent: "ADR Alert Agent",
+  renewal_agent: "Renewal Agent",
 };
 
 export type FeatureSpendRow = { feature: string; label: string; model: string; calls: number; costUsd: number; timeouts: number };

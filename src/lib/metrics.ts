@@ -2553,9 +2553,9 @@ export function calcCustomerVoice(signals: TextSignalRow[], asOf: string): Custo
   return { windowDays: CUSTOMER_VOICE_DAYS, since, texts: inWindow.length, topics, sentiment, competitors, quotes, taggedTotal: upToToday.length };
 }
 
-async function loadTextSignals(accountId: string): Promise<TextSignalRow[]> {
-  const rows = await fetchAll("text_signals", "id, source, source_id, account_id, date, topics, competitor_name, sentiment, quote", ["id"], (q) =>
-    q.eq("account_id", accountId),
+async function loadTextSignals(accountId?: string): Promise<TextSignalRow[]> {
+  const rows = await fetchAll("text_signals", "id, source, source_id, account_id, date, topics, competitor_name, sentiment, quote", ["id"], accountId ? (q) =>
+    q.eq("account_id", accountId) : undefined,
   );
   return rows.map((r) => ({
     id: str(r.id),
@@ -3824,4 +3824,197 @@ export async function getAdrInsights(asOf: string = AS_OF_DATE): Promise<AdrInsi
 export async function getAdrMemoInput(fmtDate: (iso: string) => string, asOf: string = AS_OF_DATE): Promise<AdrMemoInput> {
   const input = await loadAdrInputs();
   return calcAdrMemoInput(calcAdrHygiene(input, asOf), calcAdrInsights(input, asOf), input.team, fmtDate);
+}
+
+// ===========================================================================
+// Renewal agent: read-only tool results (thin views on the renewal-risk,
+// health, contract-line, customer-voice and renewal-deal numbers above).
+// Nothing new is calculated: each function picks one account's rows and
+// rounds them for Claude. Percentages are whole numbers with a _pct key, so
+// "42%" in a write-up matches 42 in a tool result.
+// ===========================================================================
+
+export type RenewalAgentInputs = {
+  asOf: string;
+  accounts: AccountRow[];
+  team: { id: string; name: string; role: string }[];
+  risk: RenewalRiskResult;
+  health: HealthTrendRow[];
+  lines: ContractLineMetrics[];
+  renewalDeals: RenewalDealInput[];
+  activities: CsActivityRow[];
+  signals: TextSignalRow[];
+  sponsorLeftDate: Map<string, string | null>;
+};
+
+/** Everything the Renewal agent's tools read, loaded once per run. */
+export async function loadRenewalAgentInputs(asOf: string = AS_OF_DATE): Promise<RenewalAgentInputs> {
+  const [healthInput, { usage, prices }, allAccounts, team, renewalDeals, featureUsage, signals, sponsorRows] = await Promise.all([
+    loadHealthInputs(asOf),
+    loadUsageAndPrices(asOf, priorUsageWindow(asOf).start),
+    loadAccounts(),
+    fetchAll("team", "id, name, role", ["id"]),
+    loadRenewalDeals(),
+    loadFeatureUsage(asOf),
+    loadTextSignals(),
+    fetchAll("accounts", "id, sponsor_left_date", ["id"], customerFilter),
+  ]);
+  const health = calcHealthTrend(healthInput, asOf);
+  const customers = allAccounts.filter((a) => a.status === "customer");
+  return {
+    asOf,
+    accounts: allAccounts,
+    team: team.map((t) => ({ id: str(t.id), name: str(t.name), role: str(t.role) })),
+    risk: calcRenewalRisk(customers, usage, prices, renewalHealth(health), asOf),
+    health,
+    lines: calcContractLineMetrics(healthInput.lines, featureUsage, asOf),
+    renewalDeals,
+    activities: healthInput.activities,
+    signals,
+    sponsorLeftDate: new Map(sponsorRows.map((r) => [str(r.id), strOrNull(r.sponsor_left_date)])),
+  };
+}
+
+const pct0 = (x: number | null) => (x === null ? null : Math.round(x * 100));
+const teamName = (inp: RenewalAgentInputs, id: string | null | undefined) => (id ? (inp.team.find((t) => t.id === id)?.name ?? null) : null);
+
+/** High and Medium renewals inside their segment window, with the reasons and ARR (same rows as the Renewals page). */
+export function calcAgentRenewalRisks(inp: RenewalAgentInputs) {
+  const r = inp.risk;
+  const csmOf = new Map(inp.accounts.map((a) => [a.id, teamName(inp, a.csm_id)]));
+  return {
+    window_days_by_segment: RENEWAL_RISK_RULES.windowDays,
+    at_risk: { accounts: r.rows.length, arr: r0(r.atRiskArr), high: { accounts: r.byLevel.High.count, arr: r0(r.byLevel.High.arr) }, medium: { accounts: r.byLevel.Medium.count, arr: r0(r.byLevel.Medium.arr) } },
+    renewing_in_window: { accounts: r.renewingCount, arr: r0(r.renewingArr) },
+    accounts: r.rows.map((x) => ({
+      account_id: x.accountId,
+      account: x.name,
+      segment: x.segment,
+      level: x.level,
+      reasons: x.reasons,
+      arr: r0(x.arr),
+      renewal_date: x.renewalDate,
+      days_to_renewal: x.daysToRenewal,
+      health_score: x.healthScore,
+      health_change_vs_last_week: x.healthChange,
+      arr_at_downsell_risk: r0(x.downsellArr),
+      gross_margin_pct: pct0(x.grossMargin),
+      csm: csmOf.get(x.accountId) ?? null,
+    })),
+  };
+}
+
+/** One customer's health score: total, band, points per category, the raw inputs and the weekly trend. */
+export function calcAgentAccountHealth(inp: RenewalAgentInputs, accountId: string) {
+  const h = inp.health.find((x) => x.accountId === accountId);
+  if (!h) return null;
+  return {
+    account_id: h.accountId,
+    account: h.name,
+    score: h.score,
+    band: h.band,
+    change_vs_last_week: h.change,
+    declining: h.declining,
+    categories: HEALTH_CATEGORIES.map((c) => ({ category: HEALTH_CATEGORY_LABELS[c], points: r1(h.points[c]), possible: h.possible[c] })),
+    inputs: {
+      adoption_pct: pct0(h.inputs.adoption),
+      days_since_last_csm_touch: h.inputs.lastTouchDays,
+      exec_meeting_in_last_90_days: h.inputs.execMeetingIn90d,
+      qbr_this_term: h.inputs.qbrThisTerm,
+      latest_nps: h.inputs.latestNps,
+      nps_change: h.inputs.npsChange,
+      csat_avg: r1(h.inputs.csatAvg),
+      open_tickets_low_or_medium: h.inputs.openLowOrMedium,
+      open_tickets_high_or_urgent: h.inputs.openHighOrUrgent,
+      avg_resolution_days: r1(h.inputs.avgResolutionDays),
+      overdue_invoices: h.inputs.overdueInvoices,
+    },
+    weekly_trend: h.history,
+  };
+}
+
+/** One customer's active product lines: usage and users last 30 days vs prior 30, adoption drops and ARR at downsell risk. */
+export function calcAgentProductAdoption(inp: RenewalAgentInputs, accountId: string) {
+  const lines = inp.lines.filter((l) => l.accountId === accountId && l.status === "active");
+  const lineArr = lines.reduce((t, l) => t + l.arr, 0);
+  const downsell = lines.filter((l) => l.adoptionDrop).reduce((t, l) => t + l.arr, 0);
+  return {
+    account_id: accountId,
+    adoption_drop_means: `usage down more than ${Math.abs(ADOPTION_DROP_BELOW * 100)}%, last 30 days vs prior 30`,
+    lines: lines.map((l) => ({
+      product: l.product,
+      contract_id: l.contractId,
+      arr: r0(l.arr),
+      renewal_date: l.renewalDate,
+      usage_change_pct: pct0(l.usageChange),
+      active_users_change_pct: pct0(l.usersChange),
+      allowance_used_pct: pct0(l.capacityUsed),
+      status: l.notAdopted ? "Not adopted" : l.adoptionDrop ? "Adoption drop" : "In use",
+    })),
+    line_arr: r0(lineArr),
+    arr_at_downsell_risk: r0(downsell),
+    downsell_share_pct: lineArr > 0 ? pct0(downsell / lineArr) : null,
+  };
+}
+
+/** One customer's tagged support tickets and CS notes: topics, sentiment, competitors named and the latest quotes. */
+export function calcAgentCustomerVoice(inp: RenewalAgentInputs, accountId: string) {
+  const v = calcCustomerVoice(inp.signals.filter((s) => s.account_id === accountId), inp.asOf);
+  return {
+    account_id: accountId,
+    window_days: v.windowDays,
+    since: v.since,
+    texts_in_window: v.texts,
+    topics: v.topics.filter((t) => t.count > 0),
+    sentiment: v.sentiment,
+    competitors_named: v.competitors,
+    recent_quotes: v.quotes,
+  };
+}
+
+/** One customer's relationship: executive sponsor, CSM and AE, last CSM touch and executive meetings. */
+export function calcAgentRelationship(inp: RenewalAgentInputs, accountId: string) {
+  const a = inp.accounts.find((x) => x.id === accountId);
+  if (!a) return null;
+  const since90 = addDays(inp.asOf, -HEALTH_RULES.lookbackDays);
+  const acts = inp.activities.filter((x) => x.account_id === accountId && day(x.activity_date) <= inp.asOf).sort((x, y) => x.activity_date.localeCompare(y.activity_date));
+  const last = acts.at(-1);
+  const exec = acts.filter((x) => x.type !== "email" && x.attendee_level === "executive");
+  const h = inp.health.find((x) => x.accountId === accountId);
+  return {
+    account_id: a.id,
+    account: a.name,
+    segment: a.segment,
+    sponsor_tracked: RENEWAL_RISK_RULES.sponsorRequiredSegments.includes(a.segment),
+    executive_sponsor: { name: a.executive_sponsor_name ?? null, title: a.executive_sponsor_title ?? null, status: a.sponsor_status ?? null, left_date: inp.sponsorLeftDate.get(a.id) ?? null },
+    csm: teamName(inp, a.csm_id),
+    account_owner: a.owner,
+    last_csm_touch: last ? { date: day(last.activity_date), type: last.type, days_ago: daysBetween(day(last.activity_date), inp.asOf) } : null,
+    exec_meetings_last_90_days: exec.filter((x) => day(x.activity_date) > since90).length,
+    last_exec_meeting: exec.at(-1) ? day(exec.at(-1)!.activity_date) : null,
+    qbr_this_term: h?.inputs.qbrThisTerm ?? null,
+    activities_last_90_days: acts.filter((x) => day(x.activity_date) > since90).length,
+  };
+}
+
+/** One customer's open renewal deal(s), or the contract renewing in the window with no renewal deal (same rule as the Renewals page). */
+export function calcAgentRenewalDeal(inp: RenewalAgentInputs, accountId: string) {
+  const open = inp.renewalDeals.filter((d) => d.account_id === accountId && (OPEN_STAGES as readonly string[]).includes(d.stage));
+  const rows = calcRenewalDeals(open, inp.lines, inp.accounts);
+  const levels = new Map(inp.risk.all.map((r) => [r.accountId, r.level]));
+  const missing = calcMissingRenewalDeals(inp.accounts, inp.lines, inp.renewalDeals, levels, inp.asOf).rows.filter((r) => r.accountId === accountId);
+  return {
+    account_id: accountId,
+    open_renewal_deals: rows.map((d) => ({
+      deal_id: d.opportunityId,
+      stage: d.stage,
+      amount: r0(d.amount),
+      close_date: d.closeDate,
+      contract_id: d.contractId,
+      contract_lines_arr: r0(d.linesArr),
+      arr_at_downsell_risk: r0(d.downsellRiskArr),
+    })),
+    missing_renewal_deals: missing.map((m) => ({ contract_id: m.contractId, contract_arr: r0(m.arr), renewal_date: m.renewalDate, days_to_renewal: m.daysToRenewal })),
+    status: missing.length ? "missing" : rows.length ? "open" : "none needed yet",
+  };
 }

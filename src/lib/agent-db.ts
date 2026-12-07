@@ -1,11 +1,11 @@
-// Supabase and HubSpot side of the Pipeline agent: saving runs and proposals, reading them back for
+// Supabase and HubSpot side of the agents (Pipeline and Renewal): saving runs and proposals, reading them back for
 // the page, and the writes an approved action makes. Server-side only (service-role key).
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { hubspot } from "./hubspot.ts";
 import { updateLeadOwnership } from "./hubspot-sync-run.ts";
 import type { ActionDb } from "./agent-actions.ts";
-import type { RunPatch, RunStore } from "./pipeline-agent.ts";
-import type { AcceptanceStats, ActionType, AgentActionView, AgentRunView, ToolCallRecord } from "./pipeline-agent-shared.ts";
+import type { RunPatch, RunStore } from "./agent-loop.ts";
+import type { AcceptanceStats, ActionType, AgentActionView, AgentKind, AgentRunView, ToolCallRecord } from "./pipeline-agent-shared.ts";
 import type { GroundingResult } from "./grounding.ts";
 
 let client: SupabaseClient | null = null;
@@ -31,7 +31,7 @@ export const isMissingAgentTables = (message: string) => /agent_runs|agent_actio
 export const supabaseRunStore: RunStore = {
   async createRun(r) {
     const row = must(
-      await db().from("agent_runs").insert({ agent: "pipeline", goal: r.goal, as_of_date: r.asOfDate, model: r.model, status: "running" }).select("id").single(),
+      await db().from("agent_runs").insert({ agent: r.agent ?? "pipeline", goal: r.goal, as_of_date: r.asOfDate, model: r.model, status: "running" }).select("id").single(),
       "Saving the run",
     );
     return String((row as { id: string }).id);
@@ -76,9 +76,9 @@ export async function getDeciders(): Promise<{ id: string; name: string; role: s
   return rows.sort((a, b) => Number(b.role === "ADR manager") - Number(a.role === "ADR manager") || a.name.localeCompare(b.name));
 }
 
-/** The newest run with its proposals, or null. missingMigration when the agent tables don't exist yet. */
-export async function getLatestAgentRun(): Promise<{ run: AgentRunView | null; missingMigration: boolean }> {
-  const r = await db().from("agent_runs").select("*").eq("agent", "pipeline").order("created_at", { ascending: false }).limit(1).maybeSingle();
+/** The agent's newest run with its proposals, or null. missingMigration when the agent tables don't exist yet. */
+export async function getLatestAgentRun(agent: AgentKind = "pipeline"): Promise<{ run: AgentRunView | null; missingMigration: boolean }> {
+  const r = await db().from("agent_runs").select("*").eq("agent", agent).order("created_at", { ascending: false }).limit(1).maybeSingle();
   if (r.error) {
     if (isMissingAgentTables(r.error.message)) return { run: null, missingMigration: true };
     throw new Error(`Reading agent runs failed: ${r.error.message}`);
@@ -107,9 +107,9 @@ async function runView(row: Record<string, unknown>): Promise<AgentRunView> {
   };
 }
 
-/** Approved / (approved + rejected) across every run; reverted actions still count as approved decisions. */
-export async function getAcceptance(): Promise<AcceptanceStats> {
-  const rows = must(await db().from("agent_actions").select("status"), "Reading decisions") as { status: string }[];
+/** Approved / (approved + rejected) across every run of one agent; reverted actions still count as approved decisions. */
+export async function getAcceptance(agent: AgentKind = "pipeline"): Promise<AcceptanceStats> {
+  const rows = must(await db().from("agent_actions").select("status, agent_runs!inner(agent)").eq("agent_runs.agent", agent), "Reading decisions") as { status: string }[];
   const approved = rows.filter((r) => r.status === "approved").length;
   const rejected = rows.filter((r) => r.status === "rejected").length;
   const waiting = rows.filter((r) => r.status === "proposed").length;
@@ -194,6 +194,61 @@ export async function findOpenHubSpotTask(t: { object: "company" | "deal"; recor
   return null;
 }
 
+// --- Renewal deals (Renewal agent) ---------------------------------------------------
+
+const RENEWAL_PIPELINE = "Renewals & expansion";
+/** HubSpot's default association from a deal to a company. */
+const DEAL_TO_COMPANY = 5;
+
+/** The Renewals & expansion pipeline's id and its first open stage (Discovery). */
+async function renewalPipeline(): Promise<{ id: string; firstStageId: string }> {
+  const r = await hubspot<{ results: { id: string; label: string; stages: { id: string; label: string; displayOrder: number }[] }[] }>("GET", "/crm/v3/pipelines/deals");
+  const p = r.results.find((x) => x.label.trim().toLowerCase() === RENEWAL_PIPELINE.toLowerCase());
+  if (!p) throw new Error(`HubSpot has no "${RENEWAL_PIPELINE}" pipeline. Run npm run hubspot:setup.`);
+  const stage = p.stages.find((s) => s.label.trim().toLowerCase() === "discovery");
+  if (!stage) throw new Error(`The "${RENEWAL_PIPELINE}" pipeline has no Discovery stage. Run npm run hubspot:setup.`);
+  return { id: p.id, firstStageId: stage.id };
+}
+
+/** An open renewal deal (name ends "– Renewal") in the Renewals & expansion pipeline on this account's company. */
+export async function findOpenRenewalDeal(t: { accountId: string }): Promise<{ dealId: string; hubspotCompanyId: string } | null> {
+  const [hubspotCompanyId, pipeline] = await Promise.all([findHubSpotRecord("company", t.accountId), renewalPipeline()]);
+  const r = await hubspot<{ results: { id: string; properties: Record<string, string | null> }[] }>("POST", "/crm/v3/objects/deals/search", {
+    filterGroups: [{ filters: [
+      { propertyName: "associations.company", operator: "EQ", value: hubspotCompanyId },
+      { propertyName: "pipeline", operator: "EQ", value: pipeline.id },
+      { propertyName: "hs_is_closed", operator: "EQ", value: "false" },
+    ] }],
+    properties: ["dealname", "dealstage"],
+    limit: 100,
+  });
+  const hit = r.results.find((d) => /renewal\s*$/i.test(d.properties.dealname ?? ""));
+  return hit ? { dealId: hit.id, hubspotCompanyId } : null;
+}
+
+/** Creates a renewal deal in the Renewals & expansion pipeline (Discovery), linked to the account's company. */
+export async function createHubSpotRenewalDeal(t: { accountId: string; name: string; amount: number; closeDate: string; csm: string | null }): Promise<{ dealId: string; hubspotCompanyId: string }> {
+  const [hubspotCompanyId, pipeline, dealType] = await Promise.all([
+    findHubSpotRecord("company", t.accountId),
+    renewalPipeline(),
+    hubspot<{ options: { label: string; value: string }[] }>("GET", "/crm/v3/properties/deals/dealtype"),
+  ]);
+  const existingBusiness = dealType.options.find((o) => o.label === "Existing Business")?.value;
+  const deal = await hubspot<{ id: string }>("POST", "/crm/v3/objects/deals", {
+    properties: {
+      dealname: t.name,
+      pipeline: pipeline.id,
+      dealstage: pipeline.firstStageId,
+      amount: String(t.amount),
+      closedate: `${t.closeDate}T00:00:00.000Z`,
+      ...(existingBusiness ? { dealtype: existingBusiness } : {}),
+      ...(t.csm ? { lumen_csm_name: t.csm } : {}),
+    },
+    associations: [{ to: { id: hubspotCompanyId }, types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: DEAL_TO_COMPANY }] }],
+  });
+  return { dealId: deal.id, hubspotCompanyId };
+}
+
 export const supabaseActionDb: ActionDb = {
   async getAction(id) {
     const r = await db().from("agent_actions").select("*").eq("id", id).maybeSingle();
@@ -249,6 +304,8 @@ export const supabaseActionDb: ActionDb = {
   },
   findOpenHubSpotTask,
   createHubSpotTask,
+  findOpenRenewalDeal,
+  createHubSpotRenewalDeal,
   updateLeadContacts: updateLeadOwnership,
   async doneActions() {
     const r = await db().from("agent_actions").select("*").eq("status", "approved").eq("outcome", "done").order("decided_at", { ascending: false });

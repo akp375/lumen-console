@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ACCOUNT_LINK } from "@/lib/ui";
 import type { MissingRenewalDealRow, RenewalDealsResult, RenewalRiskResult, RenewalRiskRow, UpcomingRenewalRow, UpcomingRenewalsQuarter } from "@/lib/metrics";
@@ -169,12 +169,15 @@ export function RenewalRiskPanel({
   upcoming,
   renewalDeals,
   adoptionDropPct,
+  agent,
 }: {
   windows: string;
   rules: string;
   upcoming: UpcomingRenewalsQuarter[];
   renewalDeals: RenewalDealsResult;
   adoptionDropPct: number;
+  /** The Renewal Agent panel, shown under the AI section (rendered on the server page). */
+  agent?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<RenewalRiskResult | null>(null);
@@ -303,6 +306,7 @@ export function RenewalRiskPanel({
             </AiPanel>
           </>
         )}
+        {!busy && agent}
       </div>
     </>
   );

@@ -31,11 +31,15 @@ export const PIPELINE_AGENT_LIMITS = {
 /** The person every decision defaults to (the ADR manager). */
 export const DEFAULT_DECIDER_ID = "tm_16";
 
-export type ActionType = "reassign_leads" | "pause_sequence" | "create_hubspot_task";
+/** Which agent a run belongs to (agent_runs.agent). */
+export type AgentKind = "pipeline" | "renewal";
+
+export type ActionType = "reassign_leads" | "pause_sequence" | "create_hubspot_task" | "create_renewal_deal";
 export const ACTION_LABELS: Record<ActionType, string> = {
   reassign_leads: "Reassign leads",
   pause_sequence: "Pause sequence",
   create_hubspot_task: "Create HubSpot task",
+  create_renewal_deal: "Create renewal deal",
 };
 
 /** What a proposal holds once checked: ids plus the names the card shows. */
@@ -54,8 +58,24 @@ export type TaskDetails = {
   account_id: string;
   title: string;
   due_date: string; // YYYY-MM-DD
+  /** Renewal agent tasks only: the agent that proposed it, the CSM it is for, and a drafted customer email for the task notes. */
+  agent?: "renewal";
+  csm?: string | null;
+  email_draft?: string;
 };
-export type ActionDetails = ReassignDetails | PauseDetails | TaskDetails;
+/** A renewal deal for HubSpot's Renewals & expansion pipeline. Amount and close date come from the data, never from Claude. */
+export type RenewalDealDetails = {
+  account_id: string;
+  account: string;
+  contract_id: string;
+  deal_name: string;
+  amount: number; // the contract's ARR
+  close_date: string; // the contract's renewal date, YYYY-MM-DD
+  pipeline: "Renewals & expansion";
+  stage: "Discovery";
+  csm: string | null;
+};
+export type ActionDetails = ReassignDetails | PauseDetails | TaskDetails | RenewalDealDetails;
 
 export type ToolCallRecord = {
   /** Tool name, e.g. "list_overdue_mqls". */
