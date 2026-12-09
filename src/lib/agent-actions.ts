@@ -11,8 +11,10 @@
 //   one, nothing is created and the action is done with that task's id (existing_task: true).
 //   create_renewal_deal (Renewal agent) creates a deal in HubSpot's Renewals & expansion pipeline on the
 //   company, unless an open renewal deal is already there (then it is reused: existing_deal: true).
-// - Revert (npm run agent:reset) undoes approved reassignments and pauses. Renewal agent actions (its
-//   tasks and renewal deals) are marked reverted, but the HubSpot records stay. Pipeline agent tasks stay "done".
+// - Revert (npm run agent:reset) undoes approved reassignments and pauses. Renewal agent tasks are
+//   deleted in HubSpot (unless the agent reused a task that already existed) and marked reverted; if the
+//   delete fails the action stays "done" so a rerun tries again. Renewal deals are marked reverted but stay
+//   in HubSpot. Pipeline agent tasks stay "done" and stay in HubSpot.
 //
 // The database and HubSpot are passed in (ActionDb), so all of this can be tested with fakes.
 import type { AgentActionView, PauseDetails, ReassignDetails, RenewalDealDetails, TaskDetails } from "./pipeline-agent-shared.ts";
@@ -42,6 +44,8 @@ export type ActionDb = {
   findOpenRenewalDeal(t: { accountId: string }): Promise<{ dealId: string; hubspotCompanyId: string } | null>;
   /** Creates a deal in the Renewals & expansion pipeline (first stage), linked to the account's company. */
   createHubSpotRenewalDeal(t: { accountId: string; name: string; amount: number; closeDate: string; csm: string | null }): Promise<{ dealId: string; hubspotCompanyId: string }>;
+  /** Deletes a HubSpot task (it goes to HubSpot's recycle bin). "already_gone" if HubSpot no longer has it. */
+  deleteHubSpotTask(taskId: string): Promise<"deleted" | "already_gone">;
   /** Sends ADR owner and the two hygiene flags (from lib/metrics.ts) to these leads' HubSpot contacts. */
   updateLeadContacts(leadIds: string[]): Promise<{ updated: number; notInHubSpot: string[] }>;
   /** Approved actions that executed, newest first (for revert). */
@@ -158,15 +162,36 @@ export type RevertLine = { id: string; type: string; status: "reverted" | "skipp
 
 /**
  * Undoes approved reassignments and pauses, newest first, and marks them reverted. Renewal agent
- * actions are marked reverted but their HubSpot task or deal stays. Pipeline agent HubSpot tasks are
+ * tasks are deleted in HubSpot and marked reverted; renewal deals are marked reverted but stay in HubSpot. Pipeline agent HubSpot tasks are
  * kept (and stay "done"). A lead that has changed hands since is left alone and reported.
  */
 export async function revertApprovedActions(db: ActionDb): Promise<RevertLine[]> {
   const out: RevertLine[] = [];
   for (const a of await db.doneActions()) {
     if (isRenewalAction(a)) {
-      await db.setOutcome(a.id, { outcome: "reverted", result: { ...(a.result ?? {}) }, revertedAt: nowIso() });
-      out.push({ id: a.id, type: a.type, status: "reverted", note: `Marked reverted; HubSpot ${a.type === "create_renewal_deal" ? "deal" : "task"} left in place` });
+      const r = { ...(a.result ?? {}) } as Record<string, unknown>;
+      if (a.type === "create_renewal_deal") {
+        await db.setOutcome(a.id, { outcome: "reverted", result: r, revertedAt: nowIso() });
+        out.push({ id: a.id, type: a.type, status: "reverted", note: "Marked reverted; HubSpot deal left in place" });
+        continue;
+      }
+      // A save-plan task: delete it in HubSpot, unless the agent reused a task someone else made.
+      const taskId = r.hubspot_task_id as string | undefined;
+      if (!taskId || r.existing_task) {
+        await db.setOutcome(a.id, { outcome: "reverted", result: r, revertedAt: nowIso() });
+        out.push({ id: a.id, type: a.type, status: "reverted", note: taskId ? `Marked reverted; HubSpot task ${taskId} left in place (it existed before the agent)` : "Marked reverted; no HubSpot task recorded" });
+        continue;
+      }
+      let gone: "deleted" | "already_gone";
+      try {
+        gone = await db.deleteHubSpotTask(taskId);
+      } catch (e) {
+        // Left as done, so the next agent:reset tries again.
+        out.push({ id: a.id, type: a.type, status: "skipped", note: `HubSpot task ${taskId} not deleted: ${e instanceof Error ? e.message : String(e)}` });
+        continue;
+      }
+      await db.setOutcome(a.id, { outcome: "reverted", result: { ...r, hubspot_task_deleted: gone }, revertedAt: nowIso() });
+      out.push({ id: a.id, type: a.type, status: "reverted", note: gone === "deleted" ? `HubSpot task ${taskId} deleted (in HubSpot's recycle bin for 90 days)` : `HubSpot task ${taskId} was already gone` });
       continue;
     }
     if (a.type === "create_hubspot_task") {

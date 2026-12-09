@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runRenewalAgent } from "./renewal-agent.ts";
 import type { ModelReply, ModelRequest, RunPatch, RunStore } from "./agent-loop.ts";
-import { approveAction, rejectAction, type ActionDb } from "./agent-actions.ts";
+import { approveAction, rejectAction, revertApprovedActions, type ActionDb } from "./agent-actions.ts";
 import type { AgentActionView } from "./pipeline-agent-shared.ts";
 import { RENEWAL_AGENT_LIMITS } from "./renewal-agent-shared.ts";
 import type { AccountRow, ContractLineMetrics, HealthTrendRow, RenewalAgentInputs, RenewalRiskRow } from "./metrics.ts";
@@ -100,7 +100,7 @@ const run = (claude: ReturnType<typeof fakeClaude>, store: RunStore, inputs = ma
   runRenewalAgent({ callModel: claude.callModel, store, inputs, asOf: AS_OF, today: TODAY, model: "claude-sonnet-5-5", goal: "Save renewals." });
 
 /** An in-memory ActionDb that records every write (HubSpot included). */
-function fakeActionDb(actions: AgentActionView[]) {
+function fakeActionDb(actions: AgentActionView[], opts: { deleteFails?: boolean; goneTasks?: string[] } = {}) {
   const writes: string[] = [];
   const byId = new Map(actions.map((a) => [a.id, { ...a }]));
   const db: ActionDb = {
@@ -130,6 +130,12 @@ function fakeActionDb(actions: AgentActionView[]) {
       return { dealId: "hs_deal_1", hubspotCompanyId: "hs_co_1" };
     },
     updateLeadContacts: async () => ({ updated: 0, notInHubSpot: [] }),
+    deleteHubSpotTask: async (id) => {
+      if (opts.deleteFails) throw new Error("Couldn't reach HubSpot");
+      if (opts.goneTasks?.includes(id)) return "already_gone";
+      writes.push(`hubspot-delete:${id}`);
+      return "deleted";
+    },
     doneActions: async () => [...byId.values()].filter((a) => a.status === "approved" && a.outcome === "done"),
   };
   return { db, writes, byId };
@@ -231,4 +237,47 @@ test("Renewal agent: numbers in the summary or a reason that no tool returned ar
   const { store } = fakeStore();
   const r = await run(claude, store);
   assert.deepEqual(r.grounding!.ungrounded.map((u) => [u.field, u.text]), [["summary", "9"], ["proposal 1 · reason", "3"]]);
+});
+
+// --- 5. Revert (npm run agent:reset) ----------------------------------------------------
+
+/** An approved Renewal agent action that already ran, with what it left in HubSpot. */
+function done(id: string, type: "create_hubspot_task" | "create_renewal_deal", result: Record<string, unknown>): AgentActionView {
+  const base = { runId: "run1", reason: "Why.", status: "approved" as const, decidedBy: "m1", decidedByName: "Mia Cole", decidedAt: "2026-12-09T15:00:00Z", outcome: "done" as const, result };
+  return type === "create_hubspot_task"
+    ? { ...base, id, type, details: { object: "company", record_id: "A1", record: "Acme", account_id: "A1", title: "Run a save plan for Acme", due_date: "2099-01-01", agent: "renewal", csm: "Cara Diaz", email_draft: EMAIL } }
+    : { ...base, id, type, details: { account_id: "A1", account: "Acme", contract_id: "C1", deal_name: "Acme – Renewal", amount: 120000, close_date: "2026-12-20", pipeline: "Renewals & expansion", stage: "Discovery", csm: "Cara Diaz" } };
+}
+
+test("Renewal agent revert: deletes the HubSpot task it created; the renewal deal stays in HubSpot", async () => {
+  const f = fakeActionDb([done("act1", "create_hubspot_task", { hubspot_task_id: "hs_task_1" }), done("act2", "create_renewal_deal", { hubspot_deal_id: "hs_deal_1" })]);
+  const lines = await revertApprovedActions(f.db);
+  assert.deepEqual(f.writes, ["hubspot-delete:hs_task_1"]);
+  assert.equal(f.byId.get("act1")!.outcome, "reverted");
+  assert.equal(f.byId.get("act1")!.result!.hubspot_task_deleted, "deleted");
+  assert.equal(f.byId.get("act1")!.result!.hubspot_task_id, "hs_task_1");
+  assert.equal(f.byId.get("act2")!.outcome, "reverted");
+  assert.deepEqual(lines.map((l) => l.status), ["reverted", "reverted"]);
+});
+
+test("Renewal agent revert: a task the agent reused (existing_task) is left in HubSpot", async () => {
+  const f = fakeActionDb([done("act1", "create_hubspot_task", { hubspot_task_id: "hs_task_9", existing_task: true })]);
+  await revertApprovedActions(f.db);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.byId.get("act1")!.outcome, "reverted");
+});
+
+test("Renewal agent revert: a task already deleted in HubSpot still counts as reverted", async () => {
+  const f = fakeActionDb([done("act1", "create_hubspot_task", { hubspot_task_id: "hs_task_1" })], { goneTasks: ["hs_task_1"] });
+  await revertApprovedActions(f.db);
+  assert.equal(f.byId.get("act1")!.outcome, "reverted");
+  assert.equal(f.byId.get("act1")!.result!.hubspot_task_deleted, "already_gone");
+});
+
+test("Renewal agent revert: if HubSpot fails, the action stays done so a rerun retries", async () => {
+  const f = fakeActionDb([done("act1", "create_hubspot_task", { hubspot_task_id: "hs_task_1" })], { deleteFails: true });
+  const lines = await revertApprovedActions(f.db);
+  assert.equal(f.byId.get("act1")!.outcome, "done");
+  assert.equal(lines[0].status, "skipped");
+  assert.match(lines[0].note, /not deleted: Couldn't reach HubSpot/);
 });

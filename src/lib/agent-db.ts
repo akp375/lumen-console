@@ -1,7 +1,7 @@
 // Supabase and HubSpot side of the agents (Pipeline and Renewal): saving runs and proposals, reading them back for
 // the page, and the writes an approved action makes. Server-side only (service-role key).
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { hubspot } from "./hubspot.ts";
+import { hubspot, HubSpotError } from "./hubspot.ts";
 import { updateLeadOwnership } from "./hubspot-sync-run.ts";
 import type { ActionDb } from "./agent-actions.ts";
 import type { RunPatch, RunStore } from "./agent-loop.ts";
@@ -156,6 +156,17 @@ export async function createHubSpotTask(t: { object: "company" | "deal"; recordI
   return { taskId: task.id, hubspotRecordId, hubspotCompanyId };
 }
 
+/** Deletes a HubSpot task (HubSpot keeps it in its recycle bin for 90 days). A task that's already gone is fine. */
+export async function deleteHubSpotTask(taskId: string): Promise<"deleted" | "already_gone"> {
+  try {
+    await hubspot("DELETE", `/crm/v3/objects/tasks/${encodeURIComponent(taskId)}`);
+    return "deleted";
+  } catch (e) {
+    if (e instanceof HubSpotError && e.status === 404) return "already_gone";
+    throw e;
+  }
+}
+
 const normTitle = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
 const HS_OBJECT = { company: "companies", deal: "deals" } as const;
 
@@ -306,6 +317,7 @@ export const supabaseActionDb: ActionDb = {
   createHubSpotTask,
   findOpenRenewalDeal,
   createHubSpotRenewalDeal,
+  deleteHubSpotTask,
   updateLeadContacts: updateLeadOwnership,
   async doneActions() {
     const r = await db().from("agent_actions").select("*").eq("status", "approved").eq("outcome", "done").order("decided_at", { ascending: false });

@@ -352,6 +352,10 @@ function fakeActionDb(actions: AgentActionView[], inputs = makeInputs(), opts: {
       hubspotLeadUpdates.push([...ids]);
       return { updated: ids.length, notInHubSpot: [] };
     },
+    deleteHubSpotTask: async (id) => {
+      writes.push(`hubspot-delete:${id}`);
+      return "deleted";
+    },
     doneActions: async () => [...byId.values()].filter((a) => a.status === "approved" && a.outcome === "done").reverse(),
   };
   return { db, writes, leads, enrollments, sequences, byId, hubspotLeadUpdates };
