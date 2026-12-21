@@ -25,11 +25,13 @@
     "adr:check": "node --env-file=.env.local --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/adr-check.ts",
     "agent:reset": "node --env-file=.env.local --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/agent-reset.ts",
     "hubspot:test-task": "node --env-file=.env.local --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/hubspot-test-task.ts",
-    "contracts:check":"node --env-file=.env.local --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/contracts-check.ts",
-    "test":"node --test --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/lib/*.test.ts scripts/*.test.ts"
+    "contracts:check": "node --env-file=.env.local --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/contracts-check.ts",
+    "test": "node --test --disable-warning=MODULE_TYPELESS_PACKAGE_JSON src/lib/*.test.ts scripts/*.test.ts",
+    "mcp": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON mcp/server.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@supabase/supabase-js": "^2.119.0",
     "next": "16.4.6",
     "react": "19.3.0",

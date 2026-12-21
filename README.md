@@ -91,6 +91,10 @@ Supabase Postgres ──▶ metrics engine (src/lib/metrics.ts) ──▶ Next.j
   - Row Level Security is on for every table.
   - API keys stay server-side. No secret uses the `NEXT_PUBLIC_` prefix.
 
+## Renewal-risk skill and Lumen MCP server
+
+`mcp/server.ts` is a read-only MCP server (`npm run mcp`, registered in `.mcp.json`). It exposes two tools, `get_renewal_risk` and `get_account_health`, that wrap the existing loaders in `src/lib/metrics.ts`. It makes no writes and no LLM calls. The `renewal-risk-review` skill (`.claude/skills/renewal-risk-review/SKILL.md`) tells an AI assistant how to use those tools to explain High-risk renewals, flag renewals with no deal, and draft save plans for each CSM. The skill follows the open Agent Skills standard (a folder with a `SKILL.md`), so it can move to other tools that support it, such as Treasure Work.
+
 ## Running it
 
 ```bash
