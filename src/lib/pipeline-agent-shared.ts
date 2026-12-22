@@ -28,11 +28,24 @@ export const PIPELINE_AGENT_LIMITS = {
   taskDueWithinDays: 7,
 } as const;
 
-/** The person every decision defaults to (the ADR manager). */
-export const DEFAULT_DECIDER_ID = "tm_16";
-
 /** Which agent a run belongs to (agent_runs.agent). */
 export type AgentKind = "pipeline" | "renewal";
+
+export type Decider = { id: string; name: string; role: string };
+
+/** The team roles that can decide on each agent's proposals: the manager, then their team. */
+const DECIDER_ROLES: Record<AgentKind, readonly string[]> = {
+  pipeline: ["ADR manager", "ADR"],
+  renewal: ["CS manager", "CSM"],
+};
+
+/** The people who can decide on one agent's proposals, manager first (the default), then their team by name. */
+export function decidersFor(team: Decider[], agent: AgentKind): Decider[] {
+  const roles = DECIDER_ROLES[agent];
+  return team
+    .filter((t) => roles.includes(t.role))
+    .sort((a, b) => roles.indexOf(a.role) - roles.indexOf(b.role) || a.name.localeCompare(b.name));
+}
 
 export type ActionType = "reassign_leads" | "pause_sequence" | "create_hubspot_task" | "create_renewal_deal";
 export const ACTION_LABELS: Record<ActionType, string> = {

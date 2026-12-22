@@ -5,7 +5,7 @@ import { hubspot, HubSpotError } from "./hubspot.ts";
 import { updateLeadOwnership } from "./hubspot-sync-run.ts";
 import type { ActionDb } from "./agent-actions.ts";
 import type { RunPatch, RunStore } from "./agent-loop.ts";
-import type { AcceptanceStats, ActionType, AgentActionView, AgentKind, AgentRunView, ToolCallRecord } from "./pipeline-agent-shared.ts";
+import { decidersFor, type AcceptanceStats, type ActionType, type AgentActionView, type AgentKind, type AgentRunView, type Decider, type ToolCallRecord } from "./pipeline-agent-shared.ts";
 import type { GroundingResult } from "./grounding.ts";
 
 let client: SupabaseClient | null = null;
@@ -70,10 +70,10 @@ async function teamNames(): Promise<Map<string, string>> {
   return new Map(rows.map((t) => [t.id, t.name]));
 }
 
-/** The people who can decide (everyone on the team), ADR manager first. */
-export async function getDeciders(): Promise<{ id: string; name: string; role: string }[]> {
-  const rows = must(await db().from("team").select("id, name, role").order("id"), "Reading the team") as { id: string; name: string; role: string }[];
-  return rows.sort((a, b) => Number(b.role === "ADR manager") - Number(a.role === "ADR manager") || a.name.localeCompare(b.name));
+/** The people who can decide on this agent's proposals, from the team table, manager first (decidersFor). */
+export async function getDeciders(agent: AgentKind = "pipeline"): Promise<Decider[]> {
+  const rows = must(await db().from("team").select("id, name, role").order("id"), "Reading the team") as Decider[];
+  return decidersFor(rows, agent);
 }
 
 /** The agent's newest run with its proposals, or null. missingMigration when the agent tables don't exist yet. */

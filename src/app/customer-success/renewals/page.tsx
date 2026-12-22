@@ -40,7 +40,7 @@ export default function RenewalsPage() {
 // Reads live data on each request (server-side only).
 async function RenewalsContent() {
   await connection();
-  const [upcoming, renewalDeals, agent, deciders] = await Promise.all([getUpcomingRenewals(), getRenewalDeals(), getLatestAgentRun("renewal"), getDeciders()]);
+  const [upcoming, renewalDeals, agent, deciders] = await Promise.all([getUpcomingRenewals(), getRenewalDeals(), getLatestAgentRun("renewal"), getDeciders("renewal")]);
   const acceptance = agent.missingMigration ? { approved: 0, rejected: 0, waiting: 0, rate: null } : await getAcceptance("renewal");
   const canDecide = isLocalDev((await headers()).get("host"));
   return (
@@ -52,6 +52,7 @@ async function RenewalsContent() {
       adoptionDropPct={Math.abs(ADOPTION_DROP_BELOW * 100)}
       agent={
         <PipelineAgentPanel
+          agent="renewal"
           title="Renewal Agent"
           endpoint="/api/renewal-agent"
           migration="supabase/migrations/20261207000000_renewal_agent.sql"

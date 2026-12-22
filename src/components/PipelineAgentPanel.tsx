@@ -8,14 +8,15 @@ import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { decideAgentAction } from "@/app/pipeline/adr-insights/actions";
 import {
   ACTION_LABELS,
-  DEFAULT_DECIDER_ID,
   PIPELINE_AGENT_LIMITS,
   STOP_REASON_LABELS,
   groundingKey,
   type AcceptanceStats,
   type AgentActionView,
   type AgentEvent,
+  type AgentKind,
   type AgentRunView,
+  type Decider,
   type PauseDetails,
   type ReassignDetails,
   type RenewalDealDetails,
@@ -30,7 +31,8 @@ import { Marked } from "./AdrMemoPanel";
 import { ErrorNote, FlagButton, LimitNotice } from "./RiskUi";
 import { Spinner } from "./Spinner";
 
-const DECIDER_KEY = "cockpit_decider";
+/** One key per agent, so picking a CSM on Renewals doesn't change who is deciding on ADR Insights. */
+const DECIDER_KEYS: Record<AgentKind, string> = { pipeline: "cockpit_decider", renewal: "cockpit_decider_renewal" };
 const DECIDER_EVENT = "cockpit-decider";
 /** The browser remembers who is deciding (localStorage). On the server, and on the first render, it's the default. */
 function subscribeDecider(onChange: () => void) {
@@ -45,12 +47,14 @@ function subscribeDecider(onChange: () => void) {
 type Props = {
   initial: AgentRunView | null;
   acceptance: AcceptanceStats;
-  deciders: { id: string; name: string; role: string }[];
+  /** Who can decide on this agent's proposals; the first is the default. */
+  deciders: Decider[];
   canDecide: boolean;
   unavailableNote: string;
   missingMigration: boolean;
   goal: string;
   /** Defaults are the Pipeline agent's. */
+  agent?: AgentKind;
   title?: string;
   endpoint?: string;
   migration?: string;
@@ -65,6 +69,7 @@ export function PipelineAgentPanel({
   unavailableNote,
   missingMigration,
   goal,
+  agent = "pipeline",
   title = "ADR Alert Agent",
   endpoint = "/api/pipeline-agent",
   migration = "supabase/migrations/20261130000000_pipeline_agent.sql",
@@ -75,10 +80,10 @@ export function PipelineAgentPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(missingMigration ? `The ${title} needs ${migration} to be run in Supabase.` : null);
   const [stats, setStats] = useState(acceptance);
-  const saved = useSyncExternalStore(subscribeDecider, () => window.localStorage.getItem(DECIDER_KEY), () => null);
-  const decider = saved && deciders.some((d) => d.id === saved) ? saved : DEFAULT_DECIDER_ID;
+  const saved = useSyncExternalStore(subscribeDecider, () => window.localStorage.getItem(DECIDER_KEYS[agent]), () => null);
+  const decider = saved && deciders.some((d) => d.id === saved) ? saved : (deciders[0]?.id ?? "");
   const pickDecider = (id: string) => {
-    window.localStorage.setItem(DECIDER_KEY, id);
+    window.localStorage.setItem(DECIDER_KEYS[agent], id);
     window.dispatchEvent(new Event(DECIDER_EVENT));
   };
 

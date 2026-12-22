@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runPipelineAgent, checkProposal, dealForCompanyTask, type ModelReply, type ModelRequest, type RunStore, type RunPatch } from "./pipeline-agent.ts";
 import { approveAction, rejectAction, revertApprovedActions, type ActionDb } from "./agent-actions.ts";
-import { PIPELINE_AGENT_LIMITS, type AgentActionView, type ActionType, type ActionDetails, type TaskDetails } from "./pipeline-agent-shared.ts";
+import { decidersFor, PIPELINE_AGENT_LIMITS, type AgentActionView, type ActionType, type ActionDetails, type TaskDetails } from "./pipeline-agent-shared.ts";
 import { calcAdrHygiene, calcAdrInsights, calcAdrMemoInput, calcAgentAdrCapacity, calcAgentHygieneSummary, calcAgentOverdueMqls, type AdrInputs, type AdrLeadRow } from "./metrics.ts";
 
 const AS_OF = "2026-11-13"; // the data's date: every analysis number
@@ -496,4 +496,20 @@ test("Approve: if a lead changed hands since the proposal, nothing changes and t
   }
   assert.equal(f.leads.get("L1"), "d1");
   assert.deepEqual(f.writes, []);
+});
+
+test("Deciders: each agent lists its manager first, then only that manager's team", () => {
+  const person = (id: string, name: string, role: string) => ({ id, name, role });
+  const team = [
+    person("t1", "Zoe", "CSM"),
+    person("t2", "Ben", "CSM"),
+    person("t3", "Yara", "CS manager"),
+    person("t4", "Leo", "ADR"),
+    person("t5", "Ana", "ADR"),
+    person("t6", "Mia", "ADR manager"),
+    person("t7", "Cal", "AE"),
+    person("t8", "Sam", "sales manager"),
+  ];
+  assert.deepEqual(decidersFor(team, "renewal").map((d) => d.name), ["Yara", "Ben", "Zoe"]);
+  assert.deepEqual(decidersFor(team, "pipeline").map((d) => d.name), ["Mia", "Ana", "Leo"]);
 });

@@ -219,18 +219,14 @@ export function RenewalRiskPanel({
 
   return (
     <>
-      <PageHeader
-        title={PAGES.renewals.title}
-        description={PAGES.renewals.description}
-        actions={
-          <>
-            {data && !busy && <BackButton onClick={() => setData(null)} label="Back to upcoming renewals" />}
-            <FlagButton onClick={run} busy={busy || ai === "loading"} busyLabel={ai === "loading" ? "Claude is writing…" : "Checking…"} label="Flag renewal risk" />
-          </>
-        }
-      />
+      <PageHeader title={PAGES.renewals.title} description={PAGES.renewals.description} />
       <div className="space-y-6">
         {agent}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <FlagButton onClick={run} busy={busy || ai === "loading"} busyLabel={ai === "loading" ? "Claude is writing…" : "Checking…"} label="Flag renewal risk" />
+          {data && !busy && <BackButton onClick={() => setData(null)} label="Back to upcoming renewals" />}
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">Lists every High and Medium risk renewal, with a reason and next action from Claude for each.</p>
+        </div>
         <DownsellSummary result={renewalDeals} />
         {error && <ErrorNote message={error} />}
         {busy && <SectionSkeleton columns={8} rows={8} />}
