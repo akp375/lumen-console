@@ -2,7 +2,7 @@
 // the page, and the writes an approved action makes. Server-side only (service-role key).
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { hubspot, HubSpotError } from "./hubspot.ts";
-import { updateLeadOwnership } from "./hubspot-sync-run.ts";
+import { leadOwnershipProperties, readLeadContacts, updateContacts } from "./hubspot-sync-run.ts";
 import type { ActionDb } from "./agent-actions.ts";
 import type { RunPatch, RunStore } from "./agent-loop.ts";
 import { decidersFor, type AcceptanceStats, type ActionType, type AgentActionView, type AgentKind, type AgentRunView, type Decider, type ToolCallRecord } from "./pipeline-agent-shared.ts";
@@ -107,10 +107,10 @@ async function runView(row: Record<string, unknown>): Promise<AgentRunView> {
   };
 }
 
-/** Approved / (approved + rejected) across every run of one agent; reverted actions still count as approved decisions. */
+/** Approved / (approved + rejected) across every run of one agent. A reverted action is undecided: it counts as neither. */
 export async function getAcceptance(agent: AgentKind = "pipeline"): Promise<AcceptanceStats> {
-  const rows = must(await db().from("agent_actions").select("status, agent_runs!inner(agent)").eq("agent_runs.agent", agent), "Reading decisions") as { status: string }[];
-  const approved = rows.filter((r) => r.status === "approved").length;
+  const rows = must(await db().from("agent_actions").select("status, outcome, agent_runs!inner(agent)").eq("agent_runs.agent", agent), "Reading decisions") as { status: string; outcome: string | null }[];
+  const approved = rows.filter((r) => r.status === "approved" && r.outcome !== "reverted").length; // "reverted" = undone before Revert put cards back to waiting
   const rejected = rows.filter((r) => r.status === "rejected").length;
   const waiting = rows.filter((r) => r.status === "proposed").length;
   return { approved, rejected, waiting, rate: approved + rejected ? approved / (approved + rejected) : null };
@@ -156,13 +156,28 @@ export async function createHubSpotTask(t: { object: "company" | "deal"; recordI
   return { taskId: task.id, hubspotRecordId, hubspotCompanyId };
 }
 
-/** Deletes a HubSpot task (HubSpot keeps it in its recycle bin for 90 days). A task that's already gone is fine. */
-export async function deleteHubSpotTask(taskId: string): Promise<"deleted" | "already_gone"> {
+/** Deletes a HubSpot task or deal the app created (HubSpot keeps it in its recycle bin for 90 days). Already gone is fine. */
+export async function deleteCreatedRecord(object: "tasks" | "deals", id: string): Promise<void> {
   try {
-    await hubspot("DELETE", `/crm/v3/objects/tasks/${encodeURIComponent(taskId)}`);
-    return "deleted";
+    await hubspot("DELETE", `/crm/v3/objects/${object}/${encodeURIComponent(id)}`);
   } catch (e) {
-    if (e instanceof HubSpotError && e.status === 404) return "already_gone";
+    if (!(e instanceof HubSpotError && e.status === 404)) throw e;
+  }
+}
+
+/** The fields the app sets on a task or deal it creates: if one differs later, someone edited the record. */
+const CREATED_FIELDS = {
+  tasks: ["hs_task_subject", "hs_task_body", "hs_task_status", "hs_timestamp"],
+  deals: ["dealname", "pipeline", "dealstage", "amount", "closedate"],
+} as const;
+
+/** A HubSpot task's or deal's fields as they are now, or null when it no longer exists. */
+export async function readCreatedRecord(object: "tasks" | "deals", id: string): Promise<Record<string, string | null> | null> {
+  try {
+    const r = await hubspot<{ properties: Record<string, string | null> }>("GET", `/crm/v3/objects/${object}/${encodeURIComponent(id)}?properties=${CREATED_FIELDS[object].join(",")}`);
+    return Object.fromEntries(CREATED_FIELDS[object].map((f) => [f, r.properties[f] ?? null]));
+  } catch (e) {
+    if (e instanceof HubSpotError && e.status === 404) return null;
     throw e;
   }
 }
@@ -276,7 +291,20 @@ export const supabaseActionDb: ActionDb = {
     return (must(r, "Saving the decision") as unknown[]).length === 1;
   },
   async setOutcome(id, o) {
-    must(await db().from("agent_actions").update({ outcome: o.outcome, result: o.result, ...(o.revertedAt ? { reverted_at: o.revertedAt } : {}) }).eq("id", id), "Saving the outcome");
+    must(await db().from("agent_actions").update({ outcome: o.outcome, result: o.result }).eq("id", id), "Saving the outcome");
+  },
+  async saveResult(id, decidedAt, result) {
+    must(await db().from("agent_actions").update({ result }).eq("id", id).eq("status", "approved").eq("decided_at", decidedAt), "Saving what changed");
+  },
+  async reopen(id, decidedAt, result) {
+    const r = await db()
+      .from("agent_actions")
+      .update({ status: "proposed", decided_by: null, decided_at: null, outcome: null, result })
+      .eq("id", id)
+      .eq("status", "approved")
+      .eq("decided_at", decidedAt)
+      .select("id");
+    return (must(r, "Reopening the proposal") as unknown[]).length === 1;
   },
   async teamMember(id) {
     const r = await db().from("team").select("id, name").eq("id", id).maybeSingle();
@@ -293,22 +321,22 @@ export const supabaseActionDb: ActionDb = {
   async setLeadOwner(ids, adrId) {
     for (const part of chunks(ids)) must(await db().from("leads").update({ assigned_adr_id: adrId }).in("id", part), "Updating leads");
   },
-  async enrollmentIds(leadIds, adrId) {
-    const out: string[] = [];
+  async enrollments(leadIds, adrId) {
+    const out: { id: string; leadId: string }[] = [];
     for (const part of chunks(leadIds)) {
-      let q = db().from("sequence_enrollments").select("id").in("lead_id", part);
+      let q = db().from("sequence_enrollments").select("id, lead_id").in("lead_id", part);
       q = adrId === null ? q.is("adr_id", null) : q.eq("adr_id", adrId);
-      out.push(...(must(await q, "Reading enrollments") as { id: string }[]).map((e) => e.id));
+      out.push(...(must(await q, "Reading enrollments") as { id: string; lead_id: string }[]).map((e) => ({ id: e.id, leadId: e.lead_id })));
     }
     return out;
   },
   async setEnrollmentAdr(ids, adrId) {
     for (const part of chunks(ids)) must(await db().from("sequence_enrollments").update({ adr_id: adrId }).in("id", part), "Updating enrollments");
   },
-  async sequenceStatus(id) {
-    const r = await db().from("sequences").select("status").eq("id", id).maybeSingle();
-    const row = must(r, "Reading the sequence") as { status: string } | null;
-    return row ? (row.status === "paused" ? "paused" : "active") : null;
+  async sequence(id) {
+    const r = await db().from("sequences").select("status, paused_at").eq("id", id).maybeSingle();
+    const row = must(r, "Reading the sequence") as { status: string; paused_at: string | null } | null;
+    return row ? { status: row.status === "paused" ? "paused" : "active", pausedAt: row.paused_at } : null;
   },
   async setSequenceStatus(id, status, pausedAt) {
     must(await db().from("sequences").update({ status, paused_at: pausedAt }).eq("id", id), "Updating the sequence");
@@ -317,10 +345,13 @@ export const supabaseActionDb: ActionDb = {
   createHubSpotTask,
   findOpenRenewalDeal,
   createHubSpotRenewalDeal,
-  deleteHubSpotTask,
-  updateLeadContacts: updateLeadOwnership,
-  async doneActions() {
-    const r = await db().from("agent_actions").select("*").eq("status", "approved").eq("outcome", "done").order("decided_at", { ascending: false });
+  readCreatedRecord,
+  deleteCreatedRecord,
+  leadOwnershipProperties,
+  readLeadContacts,
+  updateContacts,
+  async approvedActions() {
+    const r = await db().from("agent_actions").select("*").eq("status", "approved").or("outcome.is.null,outcome.neq.reverted").order("decided_at", { ascending: false });
     const names = await teamNames();
     return (must(r, "Reading approved actions") as Record<string, unknown>[]).map((a) => toAction(a, names));
   },

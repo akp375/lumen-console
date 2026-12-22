@@ -76,8 +76,9 @@ Supabase Postgres ──▶ metrics engine (src/lib/metrics.ts) ──▶ Next.j
 - **Approval before action:**
   - The agent can only read. Each change it wants is saved as a proposal.
   - A named person approves or rejects each proposal. Who decided, and when, is recorded.
-  - Approved reassignments and pauses can be undone with `npm run agent:reset`.
-  - Approving is only possible when the app runs locally.
+  - Every approval saves a record of what it changed. **Revert** on the card undoes exactly that, in Cockpit and HubSpot, and puts the proposal back to waiting. Anything someone has changed since is left alone and listed.
+  - `npm run agent:reset` does the same for every approved action at once (`-- --dry-run` previews it).
+  - Approving and reverting are only possible when the app runs locally.
 - **Cost caps:**
   - a daily Claude budget across the app
   - per run, the agent stops at 8 tool calls, 3 proposals and $0.50

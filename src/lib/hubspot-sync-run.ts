@@ -540,19 +540,38 @@ async function readIds(object: string, idProperty: string, values: string[]): Pr
   return out;
 }
 
-/**
- * Updates ADR owner, MQL past SLA and Unassigned on these leads' HubSpot contacts (matched on lumen_lead_id),
- * from lib/metrics.ts. Used when a Pipeline agent reassignment is approved or reverted. Never creates contacts.
- */
-export async function updateLeadOwnership(leadIds: string[]): Promise<{ updated: number; notInHubSpot: string[] }> {
-  if (leadIds.length === 0) return { updated: 0, notInHubSpot: [] };
-  const rows = await getLeadCrmRows(leadIds);
-  const found = await readIds("contacts", "lumen_lead_id", rows.map((r) => r.leadId));
-  const notInHubSpot = rows.filter((r) => !found.has(r.leadId)).map((r) => r.leadId);
-  const present = rows.filter((r) => found.has(r.leadId));
-  for (const part of chunks(present)) {
-    const r = await hubspot<BatchResult>("POST", "/crm/v3/objects/contacts/batch/update", { inputs: part.map((row) => ({ id: found.get(row.leadId)!, properties: leadFlagProperties(row) })) });
-    checkBatch("lead ownership update", r);
+// --- ADR leads' HubSpot contacts, for the ADR Alert Agent's reassignments (approve and revert) ---
+
+export type LeadContact = { contactId: string; leadId: string; properties: Record<string, string | null> };
+
+/** ADR owner, MQL past SLA and Unassigned for these leads, from lib/metrics.ts, as HubSpot stores them. */
+export async function leadOwnershipProperties(leadIds: string[]): Promise<Map<string, Record<string, string>>> {
+  if (leadIds.length === 0) return new Map();
+  return new Map((await getLeadCrmRows(leadIds)).map((r) => [r.leadId, leadFlagProperties(r)]));
+}
+
+/** These leads' HubSpot contacts (matched on lumen_lead_id) with those three fields as they are now. Leads with no contact are left out. */
+export async function readLeadContacts(leadIds: string[]): Promise<LeadContact[]> {
+  const out: LeadContact[] = [];
+  const fields = ["lumen_adr_owner", "lumen_mql_past_sla", "lumen_unassigned"];
+  for (const part of chunks(leadIds)) {
+    const r = await hubspot<BatchResult>("POST", "/crm/v3/objects/contacts/batch/read", { idProperty: "lumen_lead_id", properties: ["lumen_lead_id", ...fields], inputs: part.map((id) => ({ id })) });
+    for (const c of r.results) if (c.properties.lumen_lead_id) out.push({ contactId: c.id, leadId: c.properties.lumen_lead_id, properties: Object.fromEntries(fields.map((f) => [f, c.properties[f] ?? null])) });
   }
-  return { updated: present.length, notInHubSpot };
+  return out;
+}
+
+/** Writes fields on existing contacts. Returns the contacts HubSpot updated, and its error if some weren't. Never creates contacts. */
+export async function updateContacts(contacts: { contactId: string; properties: Record<string, string> }[]): Promise<{ updated: string[]; error: string | null }> {
+  const updated: string[] = [];
+  for (const part of chunks(contacts)) {
+    try {
+      const r = await hubspot<BatchResult>("POST", "/crm/v3/objects/contacts/batch/update", { inputs: part.map((c) => ({ id: c.contactId, properties: c.properties })) });
+      updated.push(...(r.results ?? []).map((x) => x.id));
+      checkBatch("lead ownership update", r);
+    } catch (e) {
+      return { updated, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  return { updated, error: null };
 }

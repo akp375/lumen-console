@@ -1,10 +1,10 @@
-// Tests for the Pipeline agent loop (pipeline-agent.ts) and its approve / reject / revert rules
+// Tests for the Pipeline agent loop (pipeline-agent.ts) and its approve / reject rules
 // (agent-actions.ts). Claude, the database and HubSpot are all faked: nothing leaves this process.
 // Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runPipelineAgent, checkProposal, dealForCompanyTask, type ModelReply, type ModelRequest, type RunStore, type RunPatch } from "./pipeline-agent.ts";
-import { approveAction, rejectAction, revertApprovedActions, type ActionDb } from "./agent-actions.ts";
+import { approveAction, rejectAction, type ActionDb } from "./agent-actions.ts";
 import { decidersFor, PIPELINE_AGENT_LIMITS, type AgentActionView, type ActionType, type ActionDetails, type TaskDetails } from "./pipeline-agent-shared.ts";
 import { calcAdrHygiene, calcAdrInsights, calcAdrMemoInput, calcAgentAdrCapacity, calcAgentHygieneSummary, calcAgentOverdueMqls, type AdrInputs, type AdrLeadRow } from "./metrics.ts";
 
@@ -306,6 +306,7 @@ function fakeActionDb(actions: AgentActionView[], inputs = makeInputs(), opts: {
   const leads = new Map(inputs.leads.map((l) => [l.id, l.assigned_adr_id]));
   const enrollments = new Map([["en1", { lead: "L1", adr: "d1" as string | null }], ["en2", { lead: "L2", adr: "d1" as string | null }]]);
   const sequences = new Map(inputs.sequences.map((s) => [s.id, s.status ?? "active"]));
+  const pausedAt = new Map<string, string | null>();
   const byId = new Map(actions.map((a) => [a.id, { ...a }]));
   const db: ActionDb = {
     getAction: async (id) => (byId.has(id) ? { ...byId.get(id)! } : null),
@@ -315,20 +316,26 @@ function fakeActionDb(actions: AgentActionView[], inputs = makeInputs(), opts: {
       Object.assign(a, { status: d.status, decidedBy: d.decidedBy, decidedAt: d.decidedAt });
       return true;
     },
-    setOutcome: async (id, o) => void Object.assign(byId.get(id)!, { outcome: o.outcome, result: o.result }),
+    setOutcome: async (id, o) => void Object.assign(byId.get(id)!, { outcome: o.outcome, result: structuredClone(o.result) }),
+    saveResult: async (id, _at, result) => void (byId.get(id)!.result = structuredClone(result)),
+    reopen: async (id, _at, result) => {
+      Object.assign(byId.get(id)!, { status: "proposed", decidedBy: null, decidedByName: null, decidedAt: null, outcome: null, result });
+      return true;
+    },
     teamMember: async (id) => (id === "m1" ? { id, name: "Mia Cole" } : null),
     leadOwners: async (ids) => new Map(ids.filter((i) => leads.has(i)).map((i) => [i, leads.get(i)!])),
     setLeadOwner: async (ids, adr) => {
       if (ids.length) writes.push(`leads:${ids.join(",")}->${adr}`);
       ids.forEach((i) => leads.set(i, adr));
     },
-    enrollmentIds: async (ids, adr) => [...enrollments].filter(([, e]) => ids.includes(e.lead) && e.adr === adr).map(([k]) => k),
+    enrollments: async (ids, adr) => [...enrollments].filter(([, e]) => ids.includes(e.lead) && e.adr === adr).map(([id, e]) => ({ id, leadId: e.lead })),
     setEnrollmentAdr: async (ids, adr) => {
       if (ids.length) writes.push(`enrollments:${ids.join(",")}->${adr}`);
       ids.forEach((i) => (enrollments.get(i)!.adr = adr));
     },
-    sequenceStatus: async (id) => (sequences.get(id) as "active" | "paused") ?? null,
-    setSequenceStatus: async (id, s) => {
+    sequence: async (id) => (sequences.has(id) ? { status: sequences.get(id) as "active" | "paused", pausedAt: pausedAt.get(id) ?? null } : null),
+    setSequenceStatus: async (id, s, at) => {
+      pausedAt.set(id, at);
       writes.push(`sequence:${id}->${s}`);
       sequences.set(id, s);
     },
@@ -347,16 +354,18 @@ function fakeActionDb(actions: AgentActionView[], inputs = makeInputs(), opts: {
       writes.push(`hubspot-deal:${t.accountId}`);
       return { dealId: "hs_deal_new", hubspotCompanyId: "hs_co_1" };
     },
-    updateLeadContacts: async (ids) => {
+    leadOwnershipProperties: async (ids) => new Map(ids.map((i) => [i, { lumen_adr_owner: leads.get(i) ?? "" }])),
+    readLeadContacts: async (ids) => {
       if (opts.hubspotDown) throw new Error("Couldn't reach HubSpot");
-      hubspotLeadUpdates.push([...ids]);
-      return { updated: ids.length, notInHubSpot: [] };
+      return ids.map((i) => ({ contactId: `c_${i}`, leadId: i, properties: { lumen_adr_owner: "d1" } }));
     },
-    deleteHubSpotTask: async (id) => {
-      writes.push(`hubspot-delete:${id}`);
-      return "deleted";
+    updateContacts: async (cs) => {
+      hubspotLeadUpdates.push(cs.map((c) => c.contactId.slice(2)));
+      return { updated: cs.map((c) => c.contactId), error: null };
     },
-    doneActions: async () => [...byId.values()].filter((a) => a.status === "approved" && a.outcome === "done").reverse(),
+    readCreatedRecord: async () => ({}),
+    deleteCreatedRecord: async (_o, id) => void writes.push(`hubspot-delete:${id}`),
+    approvedActions: async () => [...byId.values()].filter((a) => a.status === "approved").reverse(),
   };
   return { db, writes, leads, enrollments, sequences, byId, hubspotLeadUpdates };
 }
@@ -395,7 +404,7 @@ test("Approve and decide: nobody can decide without picking who they are", async
   assert.deepEqual(f.writes, []);
 });
 
-test("Approve: reassigns the leads and their enrollments, pauses, creates the task; revert undoes all but the task", async () => {
+test("Approve: reassigns the leads and their enrollments, pauses, creates the task", async () => {
   const f = fakeActionDb([REASSIGN, PAUSE, TASK]);
   for (const id of ["act1", "act2", "act3"]) assert.ok((await approveAction(f.db, id, "m1", "13 Nov 2026")).ok);
   assert.equal(f.leads.get("L1"), "d2");
@@ -403,17 +412,7 @@ test("Approve: reassigns the leads and their enrollments, pauses, creates the ta
   assert.equal(f.sequences.get("S2"), "paused");
   assert.equal(f.byId.get("act3")!.result!.hubspot_task_id, "hs_task_1");
   assert.ok([...f.byId.values()].every((a) => a.outcome === "done" && a.decidedBy === "m1"));
-
-  const lines = await revertApprovedActions(f.db);
-  assert.equal(f.leads.get("L1"), "d1");
-  assert.equal(f.leads.get("L2"), "d1");
-  assert.equal(f.enrollments.get("en1")!.adr, "d1");
-  assert.equal(f.sequences.get("S2"), "active");
-  assert.equal(f.byId.get("act1")!.outcome, "reverted");
-  assert.equal(f.byId.get("act2")!.outcome, "reverted");
-  assert.equal(f.byId.get("act3")!.outcome, "done"); // the HubSpot task stays
-  assert.deepEqual(lines.map((l) => l.status).sort(), ["kept", "reverted", "reverted"]);
-  assert.equal(f.writes.filter((w) => w.startsWith("hubspot")).length, 1); // only the approval wrote to HubSpot
+  assert.equal(f.writes.filter((w) => w.startsWith("hubspot")).length, 1);
 });
 
 test("Approve: a task on a Qualifying deal goes on the deal and is linked to its company", async () => {
@@ -458,14 +457,11 @@ test("Approve: a task whose due date has passed (real calendar) creates nothing"
   assert.deepEqual(f.writes, []);
 });
 
-test("Approve: a reassignment updates the leads' HubSpot contacts and records the result; revert sends them back", async () => {
+test("Approve: a reassignment updates the leads' HubSpot contacts and records the result", async () => {
   const f = fakeActionDb([REASSIGN]);
   assert.ok((await approveAction(f.db, "act1", "m1", "23 Nov 2026")).ok);
   assert.deepEqual(f.hubspotLeadUpdates, [["L1", "L2"]]);
   assert.deepEqual(f.byId.get("act1")!.result!.hubspot, { updated: 2, not_in_hubspot: [] });
-  await revertApprovedActions(f.db);
-  assert.deepEqual(f.hubspotLeadUpdates, [["L1", "L2"], ["L1", "L2"]]);
-  assert.deepEqual(f.byId.get("act1")!.result!.hubspot_revert, { updated: 2, not_in_hubspot: [] });
 });
 
 test("Approve: if HubSpot is down, the reassignment in Cockpit stands and the HubSpot error is recorded", async () => {

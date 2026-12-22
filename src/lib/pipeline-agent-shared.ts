@@ -28,6 +28,37 @@ export const PIPELINE_AGENT_LIMITS = {
   taskDueWithinDays: 7,
 } as const;
 
+// --- Undo: what an approval changed, and the log of reverts ---------------------------
+// Both live in agent_actions.result: `undo` while the action is approved, `history` for good.
+
+type Props = Record<string, string | null>;
+/** Saved step by step while an approval runs, so a partly failed one can still be undone. Reused HubSpot records are never in it. */
+export type UndoRecord = {
+  leads?: { id: string; previous_adr_id: string | null; new_adr_id: string }[];
+  enrollments?: { id: string; lead_id: string; previous_adr_id: string | null; new_adr_id: string }[];
+  /** HubSpot contacts: the fields the approval wrote, before and after. */
+  contacts?: { id: string; lead_id: string; before: Props; after: Props }[];
+  sequence?: { id: string; previous_status: "active" | "paused"; paused_at: string };
+  /** HubSpot records the approval created. stored = its fields right after, to notice later edits (null if they couldn't be read). */
+  task?: { id: string; stored: Props | null };
+  deal?: { id: string; stored: Props | null };
+};
+export type UndoItem = { kind: "lead" | "sequence enrollment" | "HubSpot contact" | "sequence" | "HubSpot task" | "HubSpot deal"; id: string; note?: string };
+/** One press of Revert (or one agent:reset). The approval it undid is kept inside it. */
+export type RevertLog = {
+  event: "revert";
+  by: string | null; // team id; null for npm run agent:reset
+  by_name: string;
+  at: string;
+  /** False when it stopped on an error: what is left can be reverted again. */
+  complete: boolean;
+  undone: UndoItem[];
+  skipped: UndoItem[];
+  error?: string;
+  approval: { by: string | null; by_name: string | null; at: string | null; outcome: ActionOutcome | null; result: Record<string, unknown> };
+};
+export const revertHistory = (a: Pick<AgentActionView, "result">): RevertLog[] => (a.result?.history as RevertLog[] | undefined) ?? [];
+
 /** Which agent a run belongs to (agent_runs.agent). */
 export type AgentKind = "pipeline" | "renewal";
 

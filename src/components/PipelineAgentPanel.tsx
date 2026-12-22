@@ -5,12 +5,13 @@
 // streams each tool call; proposals are approved or rejected through a server action (local only).
 // The grounding check runs on the server.
 import { useState, useSyncExternalStore, type ReactNode } from "react";
-import { decideAgentAction } from "@/app/pipeline/adr-insights/actions";
+import { decideAgentAction, revertAgentAction } from "@/app/pipeline/adr-insights/actions";
 import {
   ACTION_LABELS,
   PIPELINE_AGENT_LIMITS,
   STOP_REASON_LABELS,
   groundingKey,
+  revertHistory,
   type AcceptanceStats,
   type AgentActionView,
   type AgentEvent,
@@ -22,6 +23,7 @@ import {
   type RenewalDealDetails,
   type TaskDetails,
   type ToolCallRecord,
+  type UndoItem,
 } from "@/lib/pipeline-agent-shared";
 import { aiUsd, usd, dayMonth, dayMonthTimeUtc, modelLabel, pct, shortDate } from "@/lib/format";
 import { firstPhrase, plain, splitSummary } from "@/lib/summary-text";
@@ -135,11 +137,13 @@ export function PipelineAgentPanel({
 
   const onDecided = (updated: AgentActionView, was: AgentActionView) => {
     setRun((r) => (r ? { ...r, actions: r.actions.map((a) => (a.id === updated.id ? updated : a)) } : r));
-    if (was.status === "proposed" && updated.status !== "proposed") {
+    if (was.status !== updated.status) {
+      // Deciding moves it out of waiting; reverting moves it back, so it counts as neither approved nor rejected.
       setStats((s) => {
-        const approved = s.approved + (updated.status === "approved" ? 1 : 0);
-        const rejected = s.rejected + (updated.status === "rejected" ? 1 : 0);
-        return { approved, rejected, waiting: Math.max(0, s.waiting - 1), rate: approved + rejected ? approved / (approved + rejected) : null };
+        const change = (status: AgentActionView["status"]) => Number(updated.status === status) - Number(was.status === status);
+        const approved = Math.max(0, s.approved + change("approved"));
+        const rejected = Math.max(0, s.rejected + change("rejected"));
+        return { approved, rejected, waiting: Math.max(0, s.waiting + change("proposed")), rate: approved + rejected ? approved / (approved + rejected) : null };
       });
     }
   };
@@ -324,21 +328,24 @@ function ActionCard({
   unavailableNote: string;
   onDecided: (updated: AgentActionView, was: AgentActionView) => void;
 }) {
-  const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
+  const [busy, setBusy] = useState<"approve" | "reject" | "revert" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const decide = async (d: "approve" | "reject") => {
+  const decide = async (d: "approve" | "reject" | "revert") => {
     if (busy) return;
     setBusy(d);
     setError(null);
     try {
-      const r = await decideAgentAction(a.id, d, decider);
+      const r = d === "revert" ? await revertAgentAction(a.id, decider) : await decideAgentAction(a.id, d, decider);
       if (r.action) onDecided(r.action, a);
       if (r.error) setError(r.error);
     } finally {
       setBusy(null);
     }
   };
+
+  const lastRevert = revertHistory(a).at(-1);
+  const canRevert = a.status === "approved" && a.outcome !== "reverted";
 
   return (
     <AiCard label={`Proposal ${index + 1} · ${ACTION_LABELS[a.type]}`} status={<StatusBadge action={a} />}>
@@ -353,9 +360,16 @@ function ActionCard({
           <AiField label="Decision">
             {a.status === "approved" ? "Approved" : "Rejected"} by {a.decidedByName ?? a.decidedBy}
             {a.decidedAt ? ` · ${dayMonthTimeUtc(a.decidedAt)}` : ""}
-            {a.outcome === "failed" && <span className="block text-red-700 dark:text-red-300">Didn&apos;t execute: {String(a.result?.error ?? "unknown error")}</span>}
+            {a.outcome === "failed" && <span className="block text-red-700 dark:text-red-300">Didn&apos;t finish: {String(a.result?.error ?? "unknown error")}</span>}
             {a.outcome === "done" && <span className="block text-zinc-600 dark:text-zinc-400">{doneNote(a)}</span>}
-            {a.outcome === "reverted" && <span className="block text-zinc-600 dark:text-zinc-400">{revertedNote(a)}</span>}
+            {a.outcome === "reverted" && <span className="block text-zinc-600 dark:text-zinc-400">Reverted by npm run agent:reset.</span>}
+          </AiField>
+        )}
+        {lastRevert && (
+          <AiField label={lastRevert.complete ? "Last revert" : "Revert stopped"}>
+            {lastRevert.by_name} · {dayMonthTimeUtc(lastRevert.at)}
+            <span className="block text-zinc-600 dark:text-zinc-400">Undone: {describeItems(lastRevert.undone)}.</span>
+            {lastRevert.skipped.length > 0 && <span className="block text-amber-700 dark:text-amber-300">Skipped: {describeItems(lastRevert.skipped)}.</span>}
           </AiField>
         )}
       </AiFields>
@@ -382,6 +396,20 @@ function ActionCard({
           {!canDecide && <span className={AI_TYPE.label}>{unavailableNote}</span>}
         </div>
       )}
+      {canRevert && (
+        <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
+          <button
+            type="button"
+            onClick={() => decide("revert")}
+            disabled={!canDecide || busy !== null}
+            title={canDecide ? "Undo exactly what this approval changed, in Cockpit and HubSpot" : unavailableNote}
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-transparent dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            {busy === "revert" && <Spinner />}Revert
+          </button>
+          {!canDecide && <span className={AI_TYPE.label}>{unavailableNote}</span>}
+        </div>
+      )}
       {error && (
         <div className="mt-2">
           <ErrorNote message={error} />
@@ -401,29 +429,34 @@ function StatusBadge({ action: a }: { action: AgentActionView }) {
           ? ["Failed", "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300"]
           : a.outcome === "reverted"
             ? ["Reverted", "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"]
-            : ["Done", "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"];
+            : ["Approved", "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"];
   return <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}>{label}</span>;
 }
 
-/** Renewal agent actions: agent:reset marks them reverted but leaves the HubSpot record. */
-const isRenewalAction = (a: AgentActionView) => a.type === "create_renewal_deal" || (a.type === "create_hubspot_task" && (a.details as TaskDetails).agent === "renewal");
-const hubspotRecord = (a: AgentActionView) => (a.type === "create_renewal_deal" ? "deal" : "task");
-
-function revertedNote(a: AgentActionView): string {
-  return isRenewalAction(a) ? `Marked reverted by npm run agent:reset. The HubSpot ${hubspotRecord(a)} stays in HubSpot.` : "Reverted by npm run agent:reset.";
+/** "2 leads, 2 HubSpot contacts, HubSpot task 123 (deleted)"; "nothing" when empty. */
+function describeItems(items: UndoItem[]): string {
+  const groups = new Map<string, UndoItem[]>();
+  for (const i of items) {
+    const key = `${i.kind}|${i.note ?? ""}`;
+    groups.set(key, [...(groups.get(key) ?? []), i]);
+  }
+  return [...groups.values()].map((g) => `${g.length === 1 ? `${g[0].kind} ${g[0].id}` : `${g.length} ${g[0].kind}s`}${g[0].note ? ` (${g[0].note})` : ""}`).join(", ") || "nothing";
 }
 
+/** What an approval did. A record the agent reused was there before, so Revert leaves it. */
 function doneNote(a: AgentActionView): string {
-  const resetNote = isRenewalAction(a) ? ` npm run agent:reset marks it reverted but leaves the ${hubspotRecord(a)} in HubSpot.` : "";
   if (a.type === "create_renewal_deal") {
+    const id = String(a.result?.hubspot_deal_id ?? "?");
     return a.result?.existing_deal
-      ? `An open renewal deal was already in HubSpot (id ${String(a.result?.hubspot_deal_id ?? "?")}); nothing new created.${resetNote}`
-      : `HubSpot renewal deal created (id ${String(a.result?.hubspot_deal_id ?? "?")}).${resetNote}`;
+      ? `An open renewal deal was already in HubSpot (id ${id}); nothing new created, so Revert leaves it there.`
+      : `HubSpot renewal deal created (id ${id}). Revert deletes it in HubSpot.`;
   }
-  if (a.type === "create_hubspot_task" && isRenewalAction(a)) {
+  if (a.type === "create_hubspot_task") {
+    const id = String(a.result?.hubspot_task_id ?? "?");
+    const draft = (a.details as TaskDetails).email_draft ? " with the draft email in its notes" : "";
     return a.result?.existing_task
-      ? `An open task with this title was already in HubSpot (id ${String(a.result?.hubspot_task_id ?? "?")}); nothing new created.${resetNote}`
-      : `HubSpot task created (id ${String(a.result?.hubspot_task_id ?? "?")}) with the draft email in its notes.${resetNote}`;
+      ? `An open task with this title was already in HubSpot (id ${id}); nothing new created, so Revert leaves it there.`
+      : `HubSpot task created (id ${id})${draft}. Revert deletes it in HubSpot.`;
   }
   if (a.type === "reassign_leads") {
     const d = a.details as ReassignDetails;
@@ -435,8 +468,7 @@ function doneNote(a: AgentActionView): string {
         : ` HubSpot: ${hs.updated} contact(s) updated${hs.not_in_hubspot?.length ? `, ${hs.not_in_hubspot.length} not in HubSpot yet (the next sync adds them)` : ""}.`;
     return `${d.leads.length} lead(s) now owned by ${d.to_adr}.${hubspot}`;
   }
-  if (a.type === "pause_sequence") return `${(a.details as PauseDetails).sequence} is paused.`;
-  return `HubSpot task created (id ${String(a.result?.hubspot_task_id ?? "?")}).`;
+  return `${(a.details as PauseDetails).sequence} is paused.`;
 }
 
 function ActionDetailsView({ action: a }: { action: AgentActionView }): ReactNode {
@@ -477,7 +509,7 @@ function ActionDetailsView({ action: a }: { action: AgentActionView }): ReactNod
           {d.pipeline} pipeline · {d.stage} · {usd(d.amount)} (contract ARR) · close {shortDate(d.close_date)}
           {d.csm ? ` · CSM ${d.csm}` : ""}
         </span>
-        {a.status === "proposed" && <span className={`block font-normal ${AI_TYPE.label}`}>npm run agent:reset marks it reverted but leaves the deal in HubSpot.</span>}
+        {a.status === "proposed" && <span className={`block font-normal ${AI_TYPE.label}`}>After approval, Revert deletes the deal in HubSpot.</span>}
       </>
     );
   }
@@ -495,7 +527,7 @@ function ActionDetailsView({ action: a }: { action: AgentActionView }): ReactNod
           <p className="mt-1 whitespace-pre-line text-zinc-700 dark:text-zinc-300">{d.email_draft}</p>
         </details>
       )}
-      {d.agent === "renewal" && a.status === "proposed" && <span className={`block font-normal ${AI_TYPE.label}`}>npm run agent:reset marks it reverted but leaves the task in HubSpot.</span>}
+      {a.status === "proposed" && <span className={`block font-normal ${AI_TYPE.label}`}>After approval, Revert deletes the task in HubSpot.</span>}
     </>
   );
 }
