@@ -3,7 +3,8 @@
  *
  *   npm run mcp     starts it on stdio (an MCP client such as Claude Code launches it via .mcp.json)
  *
- * Tools are thin wrappers around loaders in src/lib/metrics.ts. No new math, no writes
+ * Tools are thin wrappers around loaders in src/lib/metrics.ts; the ADR tools reuse the ADR Alert
+ * Agent's read-only tools (src/lib/pipeline-agent.ts). No new math, no writes
  * to Supabase or HubSpot, no LLM calls. stdout carries MCP messages only; logs go to stderr.
  */
 import { dirname, resolve } from "node:path";
@@ -20,7 +21,8 @@ const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
 const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
 const { z } = await import("zod");
 const { AS_OF_DATE } = await import("../src/lib/as-of-date.ts");
-const { getAccountPageData, getHealth, getRenewalDeals, getRenewalRisk } = await import("../src/lib/metrics.ts");
+const { getAccountPageData, getHealth, getRenewalDeals, getRenewalRisk, loadAdrInputs } = await import("../src/lib/metrics.ts");
+const { AGENT_TOOLS, runReadTool } = await import("../src/lib/pipeline-agent.ts");
 
 const TIERS = ["enterprise", "mid-market", "SMB"] as const;
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
@@ -95,6 +97,30 @@ server.registerTool(
     });
   },
 );
+
+// --- ADR tools: the ADR Alert Agent's own read-only tools, so the skill and the agent see the same data.
+// propose_action is left out on purpose: nothing here records or executes anything.
+const adrName = z.string().min(1);
+const ADR_READ_TOOLS = {
+  get_hygiene_summary: {},
+  get_speed_to_lead: {},
+  get_adr_capacity: {},
+  get_sequence_stats: {},
+  list_overdue_mqls: { adr: adrName.describe('The ADR\'s name or team id, or "Unassigned"') },
+  list_unassigned_leads: { territory: adrName.describe("The ADR whose territory it is (name or team id)") },
+  list_stale_qualifying: { adr: adrName.describe("The ADR's name or team id") },
+};
+
+for (const [name, inputSchema] of Object.entries(ADR_READ_TOOLS)) {
+  const tool = AGENT_TOOLS.find((t) => t.name === name);
+  if (!tool) throw new Error(`The ADR Alert Agent has no tool "${name}".`);
+  server.registerTool(name, { description: `${tool.description} (read-only)`, inputSchema }, async (input: Record<string, unknown>) => {
+    const inputs = await loadAdrInputs();
+    // today is only used for proposals, which this server doesn't offer.
+    const ctx = { inputs, asOf: AS_OF_DATE, today: AS_OF_DATE, seenLeads: new Set<string>(), seenSequences: new Set<string>() };
+    return json({ asOf: AS_OF_DATE, ...(runReadTool(name, input, ctx).result as object) });
+  });
+}
 
 await server.connect(new StdioServerTransport());
 console.error("lumen MCP server running on stdio (read-only)");
