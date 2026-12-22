@@ -3270,7 +3270,7 @@ export type AdrSpeedRow = {
   late: number;
   never: number;
   onTimeRate: number | null;
-  medianHoursToTouch: number | null; // touched MQLs only
+  medianHoursToTouch: number | null; // touched MQLs only; touched before MQL counts as 0 hours
 };
 export type AdrSequenceRowResult = {
   id: string;
@@ -3336,7 +3336,8 @@ function speedRow(adrId: string | null, name: string, mqls: AdrLeadRow[]): AdrSp
   const hours: number[] = [];
   for (const l of mqls) {
     if (l.first_touch_at === null) { never++; continue; }
-    const gap = ms(l.first_touch_at) - ms(l.mql_at!);
+    // Touched before it became an MQL (outbound leads: the ADR emails first): no wait, so 0 hours.
+    const gap = Math.max(0, ms(l.first_touch_at) - ms(l.mql_at!));
     hours.push(gap / HOUR_MS);
     if (gap <= slaMs) onTime++;
     else late++;

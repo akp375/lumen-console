@@ -233,6 +233,16 @@ test("ADR insights: speed to lead per ADR and for the team", () => {
   assert.deepEqual([s.team.mqls, s.team.onTime, s.team.late, s.team.never, s.team.medianHoursToTouch], [7, 5, 1, 1, 7.5]);
 });
 
+test("ADR insights: a lead touched before it became an MQL counts as 0 hours and on time", () => {
+  // Outbound: the first email went out 10 days before the lead became an MQL
+  const early = lead("L13", { lead_stage: "mql", assigned_adr_id: "d1", first_touch_at: "2026-10-26T00:00:00Z", engaged_at: "2026-11-01T00:00:00Z", mql_at: "2026-11-05T00:00:00Z" });
+  const only = calcAdrInsights({ ...INPUT, leads: [early] }, AS_OF).speed.find((x) => x.adrId === "d1")!;
+  assert.deepEqual([only.mqls, only.onTime, only.late, only.never, only.medianHoursToTouch], [1, 1, 0, 0, 0]);
+  // With Ada's others: median of 0, 2, 4, 24, 24.0167 = 4
+  const ada = calcAdrInsights({ ...INPUT, leads: [...LEADS, early] }, AS_OF).speed.find((x) => x.adrId === "d1")!;
+  assert.deepEqual([ada.mqls, ada.onTime, ada.medianHoursToTouch], [5, 4, 4]);
+});
+
 test("ADR insights: sequence rates per email sent, call booked per enrollment, best and worst, bounce alert, Used by", () => {
   const seq = calcAdrInsights(INPUT, AS_OF).sequences;
   const by = (id: string) => seq.find((x) => x.id === id)!;
