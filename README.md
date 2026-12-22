@@ -23,7 +23,7 @@ Cockpit joins those sources, turns them into a short list of signals, and pushes
   - speed to lead per ADR
   - which sequences book meetings
   - a memo for the ADR manager, written by Claude
-- **ADR Alert Agent:** investigates this week's pipeline leaks with read-only tools. It then proposes fixes: reassign leads, pause a sequence, or create a HubSpot task. Nothing happens until a person approves.
+- **ADR Hygiene Agent:** investigates this week's pipeline leaks with read-only tools. It then proposes fixes: reassign leads, pause a sequence, or create a HubSpot task. Nothing happens until a person approves.
 - **Deal Risk:** open deals this quarter and next, with rule-based flags and Claude's next steps.
 
 **For the CS team (Customer Success)**
@@ -96,8 +96,8 @@ Supabase Postgres ──▶ metrics engine (src/lib/metrics.ts) ──▶ Next.j
 
 `mcp/server.ts` is a read-only MCP server (`npm run mcp`, registered in `.mcp.json`). It makes no writes and no LLM calls. Two skills tell an AI assistant how to use its tools:
 
-- **`renewal-risk-review`** uses `get_renewal_risk` and `get_account_health`, which wrap the loaders in `src/lib/metrics.ts`. It explains High-risk renewals, flags renewals with no deal, and drafts save plans for each CSM.
-- **`adr-pipeline-review`** uses the ADR Alert Agent's seven read-only tools (hygiene, speed to lead, capacity, sequences, overdue MQLs, unassigned leads, stale Qualifying deals). It explains the week's biggest pipeline leaks and drafts fixes for the ADR manager.
+- **`renewal-risk-agent`** uses `get_renewal_risk` and `get_account_health`, which wrap the loaders in `src/lib/metrics.ts`. It explains High-risk renewals, flags renewals with no deal, and drafts save plans for each CSM.
+- **`adr-hygiene-agent`** uses the ADR Hygiene Agent's seven read-only tools (hygiene, speed to lead, capacity, sequences, overdue MQLs, unassigned leads, stale Qualifying deals). It explains the week's biggest pipeline leaks and drafts fixes for the ADR manager.
 
 Claude Code runs the skills from `.claude/skills/`. `Skills/` holds a copy that is easier to find, so change both together. The skills follow the open Agent Skills standard (a folder with a `SKILL.md`), so they can move to other tools that support it, such as Treasure Work.
 

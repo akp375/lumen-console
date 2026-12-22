@@ -1,10 +1,10 @@
 ---
-name: renewal-risk-review
+name: renewal-risk-agent
 description: Reviews Lumen AI's at-risk renewals and drafts save plans for CSMs. Use when asked about renewal risk, at-risk renewals, or a renewal review.
 version: 0.1.0
 ---
 
-# Renewal risk review
+# Renewal Risk Agent
 
 Use the `lumen` MCP tools (`get_renewal_risk`, `get_account_health`). Never use shell commands, scripts or the database directly.
 

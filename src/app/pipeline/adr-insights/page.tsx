@@ -42,7 +42,6 @@ async function InsightsContent() {
   return (
     <>
       <PageHeader title={PAGES.adrInsights.title} description={PAGES.adrInsights.description} />
-      <AdrMemoPanel initial={latest.memo} missingMigration={latest.missingMigration} adrManager={data.adrManager} />
       <PipelineAgentPanel
         initial={agent.run}
         acceptance={acceptance}
@@ -52,6 +51,7 @@ async function InsightsContent() {
         missingMigration={agent.missingMigration}
         goal={PIPELINE_AGENT_GOAL}
       />
+      <AdrMemoPanel initial={latest.memo} missingMigration={latest.missingMigration} adrManager={data.adrManager} />
       <div className="space-y-8">
         <Funnel data={data} window={window} />
         <Speed data={data} window={window} />

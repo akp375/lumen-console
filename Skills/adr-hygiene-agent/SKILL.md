@@ -1,10 +1,10 @@
 ---
-name: adr-pipeline-review
+name: adr-hygiene-agent
 description: Reviews Lumen AI's ADR pipeline for this week's biggest leaks and drafts fixes for the ADR manager. Use when asked about ADR hygiene, overdue MQLs, speed to lead, unassigned leads, stale Qualifying deals, sequence bounce rates, or an ADR pipeline review.
 version: 0.1.0
 ---
 
-# ADR pipeline review
+# ADR Hygiene Agent
 
 Use the `lumen` MCP tools named below. Never use shell commands, scripts or the database directly.
 
@@ -30,7 +30,7 @@ Use the `lumen` MCP tools named below. Never use shell commands, scripts or the 
 
 ## Rules
 
-- Read-only: never change data and never write to HubSpot. Fixes are drafts for the ADR manager to act on. To approve and carry out fixes in the app, use the ADR Alert Agent on Cockpit's ADR Insights page.
+- Read-only: never change data and never write to HubSpot. Fixes are drafts for the ADR manager to act on. To approve and carry out fixes in the app, use the ADR Hygiene Agent on Cockpit's ADR Insights page.
 - Use only numbers returned by the tools. Do not estimate, round into new figures or add totals the tools did not give.
 - Lists show at most 25 rows. If `total` is higher than `shown`, say so.
 - If a tool returns an error or no records, say so plainly instead of guessing.

@@ -53,7 +53,7 @@ async function RenewalsContent() {
       agent={
         <PipelineAgentPanel
           agent="renewal"
-          title="Renewal Agent"
+          title="Renewal Risk Agent"
           endpoint="/api/renewal-agent"
           migration="supabase/migrations/20261207000000_renewal_agent.sql"
           info={`Claude Sonnet investigates this quarter's at-risk renewals with read-only tools (up to ${RENEWAL_AGENT_LIMITS.maxToolCalls} calls), then proposes up to ${RENEWAL_AGENT_LIMITS.maxProposals} save actions. Nothing changes until someone approves a proposal.`}

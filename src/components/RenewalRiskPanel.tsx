@@ -176,7 +176,7 @@ export function RenewalRiskPanel({
   upcoming: UpcomingRenewalsQuarter[];
   renewalDeals: RenewalDealsResult;
   adoptionDropPct: number;
-  /** The Renewal Agent panel, shown at the top of the page (rendered on the server page). */
+  /** The Renewal Risk Agent panel, shown at the top of the page (rendered on the server page). */
   agent?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);

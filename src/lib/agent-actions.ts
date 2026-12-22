@@ -140,7 +140,7 @@ async function execute(db: ActionDb, a: AgentActionView, deciderName: string, de
     // No duplicates: an open task with the same title on the same record is linked instead.
     const existing = await db.findOpenHubSpotTask({ object: d.object, recordId: d.record_id, accountId: d.account_id, title: d.title });
     if (existing) return { hubspot_task_id: existing.taskId, hubspot_record_id: existing.hubspotRecordId, hubspot_company_id: existing.hubspotCompanyId, object: d.object, existing_task: true };
-    const body = d.agent === "renewal" ? renewalTaskBody(d, deciderName, decidedOn) : `Proposed by Cockpit's ADR Alert Agent and approved by ${deciderName} on ${decidedOn}. The numbers behind it are on ADR Insights in Cockpit.`;
+    const body = d.agent === "renewal" ? renewalTaskBody(d, deciderName, decidedOn) : `Proposed by Cockpit's ADR Hygiene Agent and approved by ${deciderName} on ${decidedOn}. The numbers behind it are on ADR Insights in Cockpit.`;
     const t = await db.createHubSpotTask({ object: d.object, recordId: d.record_id, accountId: d.account_id, title: d.title, body, dueDate: d.due_date });
     undo.task = await recordCreated(db, "tasks", t.taskId, (task) => ((undo.task = task), save()));
     return { hubspot_task_id: t.taskId, hubspot_record_id: t.hubspotRecordId, hubspot_company_id: t.hubspotCompanyId, object: d.object };
@@ -191,7 +191,7 @@ export function renewalTaskBody(d: TaskDetails, deciderName: string, decidedOn: 
     `<p><strong>Save plan for ${escapeHtml(d.csm ?? "the CSM")}</strong></p>`,
     `<p><strong>Draft email to the customer</strong> (edit before sending):</p>`,
     `<p>${email}</p>`,
-    `<p>Proposed by Cockpit's Renewal Agent and approved by ${escapeHtml(deciderName)} on ${escapeHtml(decidedOn)}. The numbers behind it are on Renewals in Cockpit.</p>`,
+    `<p>Proposed by Cockpit's Renewal Risk Agent and approved by ${escapeHtml(deciderName)} on ${escapeHtml(decidedOn)}. The numbers behind it are on Renewals in Cockpit.</p>`,
   ].join("");
 }
 

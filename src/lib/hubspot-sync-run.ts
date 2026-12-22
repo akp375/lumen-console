@@ -540,7 +540,7 @@ async function readIds(object: string, idProperty: string, values: string[]): Pr
   return out;
 }
 
-// --- ADR leads' HubSpot contacts, for the ADR Alert Agent's reassignments (approve and revert) ---
+// --- ADR leads' HubSpot contacts, for the ADR Hygiene Agent's reassignments (approve and revert) ---
 
 export type LeadContact = { contactId: string; leadId: string; properties: Record<string, string | null> };
 

@@ -3,7 +3,7 @@
  *
  *   npm run mcp     starts it on stdio (an MCP client such as Claude Code launches it via .mcp.json)
  *
- * Tools are thin wrappers around loaders in src/lib/metrics.ts; the ADR tools reuse the ADR Alert
+ * Tools are thin wrappers around loaders in src/lib/metrics.ts; the ADR tools reuse the ADR Hygiene
  * Agent's read-only tools (src/lib/pipeline-agent.ts). No new math, no writes
  * to Supabase or HubSpot, no LLM calls. stdout carries MCP messages only; logs go to stderr.
  */
@@ -98,7 +98,7 @@ server.registerTool(
   },
 );
 
-// --- ADR tools: the ADR Alert Agent's own read-only tools, so the skill and the agent see the same data.
+// --- ADR tools: the ADR Hygiene Agent's own read-only tools, so the skill and the agent see the same data.
 // propose_action is left out on purpose: nothing here records or executes anything.
 const adrName = z.string().min(1);
 const ADR_READ_TOOLS = {
@@ -113,7 +113,7 @@ const ADR_READ_TOOLS = {
 
 for (const [name, inputSchema] of Object.entries(ADR_READ_TOOLS)) {
   const tool = AGENT_TOOLS.find((t) => t.name === name);
-  if (!tool) throw new Error(`The ADR Alert Agent has no tool "${name}".`);
+  if (!tool) throw new Error(`The ADR Hygiene Agent has no tool "${name}".`);
   server.registerTool(name, { description: `${tool.description} (read-only)`, inputSchema }, async (input: Record<string, unknown>) => {
     const inputs = await loadAdrInputs();
     // today is only used for proposals, which this server doesn't offer.

@@ -1,7 +1,7 @@
 "use client";
 
-// An agent panel: the Pipeline agent on ADR Insights ("ADR Alert Agent") and the Renewal agent on
-// Renewals ("Renewal Agent"). Display only: the agent runs on the server (POST to `endpoint`) and
+// An agent panel: the Pipeline agent on ADR Insights ("ADR Hygiene Agent") and the Renewal agent on
+// Renewals ("Renewal Risk Agent"). Display only: the agent runs on the server (POST to `endpoint`) and
 // streams each tool call; proposals are approved or rejected through a server action (local only).
 // The grounding check runs on the server.
 import { useState, useSyncExternalStore, type ReactNode } from "react";
@@ -72,7 +72,7 @@ export function PipelineAgentPanel({
   missingMigration,
   goal,
   agent = "pipeline",
-  title = "ADR Alert Agent",
+  title = "ADR Hygiene Agent",
   endpoint = "/api/pipeline-agent",
   migration = "supabase/migrations/20261130000000_pipeline_agent.sql",
   info: infoText,
